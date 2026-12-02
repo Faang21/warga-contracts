@@ -1,11 +1,10 @@
-# pragma version ^0.4.0
-
+# pragma version ^0.4.3
 """
 @title MerchantEscrow
 @license MIT
-@notice Kontrak Escrow Belanja Nyata UMKM Rumahan & Jasa Driver
-@dev Mengamankan dana pesanan secara atomik, melepaskan pembayaran ke merchant/driver
-     setelah pesanan selesai / dikonfirmasi, serta mengembalikan dana jika dibatalkan.
+@notice Atomic buyer-merchant order escrow for UMKM Rumahan & Warga Network.
+@dev Locks ERC-20 funds per unique order_id, prevents order_id replay after settlement,
+     and enforces @nonreentrant Checks-Effects-Interactions on release and refund.
 """
 
 from ethereum.ercs import IERC20
@@ -35,23 +34,27 @@ struct Order:
     is_settled: bool
 
 orders: public(HashMap[bytes32, Order])
-wrg_token: public(address)
+settlement_token: public(address)
 operator: public(address)
+
 
 @deploy
 def __init__(_token: address, _operator: address):
-    self.wrg_token = _token
+    assert _token != empty(address), "Zero token address"
+    assert _operator != empty(address), "Zero operator address"
+    self.settlement_token = _token
     self.operator = _operator
+
 
 @external
 @nonreentrant
 def lock_order(order_id: bytes32, merchant: address, amount: uint256) -> bool:
-    assert not self.orders[order_id].is_active, "Pesanan sudah pernah di-lock"
-    assert merchant != empty(address), "Merchant tidak boleh nol"
-    assert amount > 0, "Jumlah harus lebih dari 0"
-
-    success: bool = extcall IERC20(self.wrg_token).transferFrom(msg.sender, self, amount)
-    assert success, "Gagal transfer token ke escrow"
+    existing: Order = self.orders[order_id]
+    assert not existing.is_active, "Order already active"
+    assert not existing.is_settled, "Order ID already settled"
+    assert merchant != empty(address), "Zero merchant address"
+    assert merchant != msg.sender, "Buyer cannot be merchant"
+    assert amount > 0, "Amount must be > 0"
 
     self.orders[order_id] = Order(
         buyer=msg.sender,
@@ -61,39 +64,44 @@ def lock_order(order_id: bytes32, merchant: address, amount: uint256) -> bool:
         is_settled=False
     )
 
+    success: bool = extcall IERC20(self.settlement_token).transferFrom(msg.sender, self, amount)
+    assert success, "ERC-20 transferFrom failed"
+
     log EscrowLocked(order_id=order_id, buyer=msg.sender, merchant=merchant, amount=amount)
     return True
+
 
 @external
 @nonreentrant
 def release_escrow(order_id: bytes32) -> bool:
     order: Order = self.orders[order_id]
-    assert order.is_active, "Pesanan tidak aktif"
-    assert not order.is_settled, "Pesanan sudah selesai"
-    assert msg.sender == order.buyer or msg.sender == self.operator, "Hanya pembeli atau operator"
+    assert order.is_active, "Order not active"
+    assert not order.is_settled, "Order already settled"
+    assert msg.sender == order.buyer or msg.sender == self.operator, "Only buyer or operator"
 
     self.orders[order_id].is_active = False
     self.orders[order_id].is_settled = True
 
-    success: bool = extcall IERC20(self.wrg_token).transfer(order.merchant, order.amount)
-    assert success, "Gagal mengirim dana ke merchant"
+    success: bool = extcall IERC20(self.settlement_token).transfer(order.merchant, order.amount)
+    assert success, "ERC-20 transfer to merchant failed"
 
     log EscrowReleased(order_id=order_id, merchant=order.merchant, amount=order.amount)
     return True
+
 
 @external
 @nonreentrant
 def refund_escrow(order_id: bytes32, reason: String[64]) -> bool:
     order: Order = self.orders[order_id]
-    assert order.is_active, "Pesanan tidak aktif"
-    assert not order.is_settled, "Pesanan sudah selesai"
-    assert msg.sender == order.merchant or msg.sender == self.operator, "Hanya merchant atau operator"
+    assert order.is_active, "Order not active"
+    assert not order.is_settled, "Order already settled"
+    assert msg.sender == order.merchant or msg.sender == self.operator, "Only merchant or operator"
 
     self.orders[order_id].is_active = False
     self.orders[order_id].is_settled = True
 
-    success: bool = extcall IERC20(self.wrg_token).transfer(order.buyer, order.amount)
-    assert success, "Gagal mengembalikan dana ke pembeli"
+    success: bool = extcall IERC20(self.settlement_token).transfer(order.buyer, order.amount)
+    assert success, "ERC-20 refund to buyer failed"
 
     log EscrowRefunded(order_id=order_id, buyer=order.buyer, amount=order.amount, reason=reason)
     return True

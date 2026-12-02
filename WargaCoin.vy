@@ -1,10 +1,14 @@
-# pragma version ^0.4.0
-
+# pragma version ^0.4.3
 """
 @title WargaCoin ($WRG)
 @license MIT
-@notice Kontrak Resmi Token Utilitas & Gas Proof-of-Real-Commerce (PoRC) Warga Network
-@dev Chain ID: 2026. Non-reentrant, checked arithmetic, auditable Pythonic standard.
+@notice Native utility & governance ERC-20 token for Warga Network (Chain ID 882026) and Arbitrum One expansion.
+@dev 100% Fixed Supply (1,000,000,000 WRG) minted at genesis into 4 dedicated allocation vaults:
+     - 40% (400,000,000 WRG): Proof-of-Commerce Ecosystem Vault
+     - 20% (200,000,000 WRG): Sovereign Treasury, DEX Liquidity & Bridge Vault
+     - 20% (200,000,000 WRG): Validator Staking & Security Vault
+     - 20% (200,000,000 WRG): Core Development/Ops (10%) & Strategic Partnerships/Grants (10%)
+     ZERO post-genesis mint functions exist anywhere in this contract; supply is strictly deflationary via burn().
 """
 
 from ethereum.ercs import IERC20
@@ -21,11 +25,6 @@ event Approval:
     spender: indexed(address)
     value: uint256
 
-event CommerceRewardMinted:
-    beneficiary: indexed(address)
-    amount: uint256
-    activity: String[64]
-
 event FeeBurned:
     burner: indexed(address)
     amount: uint256
@@ -33,67 +32,80 @@ event FeeBurned:
 event EmergencyPauseToggled:
     paused: bool
 
+event GovernanceUpdated:
+    previousGovernance: indexed(address)
+    newGovernance: indexed(address)
+
 name: public(String[32])
 symbol: public(String[10])
 decimals: public(uint8)
 totalSupply: public(uint256)
 
 MAX_SUPPLY: public(constant(uint256)) = 1_000_000_000 * 10**18
-COMMERCE_POOL_MAX: public(constant(uint256)) = 400_000_000 * 10**18
+POC_ECOSYSTEM_ALLOC: public(constant(uint256)) = 400_000_000 * 10**18
+TREASURY_LP_ALLOC: public(constant(uint256)) = 200_000_000 * 10**18
+VALIDATOR_STAKING_ALLOC: public(constant(uint256)) = 200_000_000 * 10**18
+CORE_STRATEGIC_ALLOC: public(constant(uint256)) = 200_000_000 * 10**18
 
 balanceOf: public(HashMap[address, uint256])
 allowance: public(HashMap[address, HashMap[address, uint256]])
 
-owner: public(address)
 governance_multisig: public(address)
-commerce_engine: public(address)
-validator_treasury: public(address)
 paused: public(bool)
-
-commerce_pool_minted: public(uint256)
 total_burned: public(uint256)
+
 
 @deploy
 def __init__(
-    _initial_owner: address,
-    _governance_multisig: address,
-    _validator_treasury: address
+    _poc_ecosystem_vault: address,
+    _treasury_lp_vault: address,
+    _validator_treasury: address,
+    _core_strategic_vault: address,
+    _governance_multisig: address
 ):
+    assert _poc_ecosystem_vault != empty(address), "Zero PoC vault"
+    assert _treasury_lp_vault != empty(address), "Zero treasury LP vault"
+    assert _validator_treasury != empty(address), "Zero validator treasury"
+    assert _core_strategic_vault != empty(address), "Zero core strategic vault"
+    assert _governance_multisig != empty(address), "Zero governance multisig"
+
     self.name = "Warga Coin"
     self.symbol = "WRG"
     self.decimals = 18
-    self.owner = _initial_owner
     self.governance_multisig = _governance_multisig
-    self.validator_treasury = _validator_treasury
     self.paused = False
 
-    initial_mint: uint256 = 600_000_000 * 10**18
-    self.totalSupply = initial_mint
-    self.balanceOf[_validator_treasury] = 200_000_000 * 10**18
-    self.balanceOf[_governance_multisig] = 200_000_000 * 10**18
-    self.balanceOf[_initial_owner] = 200_000_000 * 10**18
+    # 100% Fixed Genesis Supply (1,000,000,000 WRG) — no post-genesis minting possible
+    self.totalSupply = MAX_SUPPLY
+    self.balanceOf[_poc_ecosystem_vault] += POC_ECOSYSTEM_ALLOC
+    self.balanceOf[_treasury_lp_vault] += TREASURY_LP_ALLOC
+    self.balanceOf[_validator_treasury] += VALIDATOR_STAKING_ALLOC
+    self.balanceOf[_core_strategic_vault] += CORE_STRATEGIC_ALLOC
 
-    log Transfer(sender=empty(address), receiver=_validator_treasury, value=200_000_000 * 10**18)
-    log Transfer(sender=empty(address), receiver=_governance_multisig, value=200_000_000 * 10**18)
-    log Transfer(sender=empty(address), receiver=_initial_owner, value=200_000_000 * 10**18)
+    log Transfer(sender=empty(address), receiver=_poc_ecosystem_vault, value=POC_ECOSYSTEM_ALLOC)
+    log Transfer(sender=empty(address), receiver=_treasury_lp_vault, value=TREASURY_LP_ALLOC)
+    log Transfer(sender=empty(address), receiver=_validator_treasury, value=VALIDATOR_STAKING_ALLOC)
+    log Transfer(sender=empty(address), receiver=_core_strategic_vault, value=CORE_STRATEGIC_ALLOC)
+
 
 @external
 def transfer(to: address, amount: uint256) -> bool:
-    assert not self.paused, "Peredaran koin sedang dijeda darurat"
-    assert to != empty(address), "Alamat tujuan tidak boleh nol"
-    assert self.balanceOf[msg.sender] >= amount, "Saldo koin tidak mencukupi"
+    assert not self.paused, "Transfers paused"
+    assert to != empty(address), "Zero recipient"
+    assert self.balanceOf[msg.sender] >= amount, "Insufficient balance"
 
     self.balanceOf[msg.sender] -= amount
     self.balanceOf[to] += amount
     log Transfer(sender=msg.sender, receiver=to, value=amount)
     return True
 
+
 @external
 def transferFrom(src: address, dst: address, amount: uint256) -> bool:
-    assert not self.paused, "Peredaran koin sedang dijeda darurat"
-    assert dst != empty(address), "Alamat tujuan tidak boleh nol"
-    assert self.balanceOf[src] >= amount, "Saldo koin sumber tidak mencukupi"
-    assert self.allowance[src][msg.sender] >= amount, "Allowance tidak mencukupi"
+    assert not self.paused, "Transfers paused"
+    assert dst != empty(address), "Zero recipient"
+    assert self.balanceOf[src] >= amount, "Insufficient balance"
+    assert self.allowance[src][msg.sender] >= amount, "Insufficient allowance"
 
     self.allowance[src][msg.sender] -= amount
     self.balanceOf[src] -= amount
@@ -101,55 +113,19 @@ def transferFrom(src: address, dst: address, amount: uint256) -> bool:
     log Transfer(sender=src, receiver=dst, value=amount)
     return True
 
+
 @external
 def approve(spender: address, amount: uint256) -> bool:
-    assert spender != empty(address), "Spender tidak boleh alamat nol"
+    assert spender != empty(address), "Zero spender"
     self.allowance[msg.sender][spender] = amount
     log Approval(owner=msg.sender, spender=spender, value=amount)
     return True
 
-@external
-def set_commerce_engine(_engine: address):
-    assert msg.sender == self.owner or msg.sender == self.governance_multisig, "Hanya otoritas governance"
-    self.commerce_engine = _engine
-
-@external
-@nonreentrant
-def mint_commerce_reward(beneficiary: address, amount: uint256, activity: String[64]) -> bool:
-    assert not self.paused, "Peredaran koin dijeda"
-    # [AMAN] Hak akses diisolasi TOTAL hanya untuk Engine Kontrak Pintar.
-    # Menghapus hak Owner manual untuk mencegah eksploitasi jika private key owner bocor/teretas.
-    assert msg.sender == self.commerce_engine, "Akses ditolak: Hanya untuk engine transaksi resmi"
-    assert beneficiary != empty(address), "Beneficiary tidak boleh nol"
-    assert self.commerce_pool_minted + amount <= COMMERCE_POOL_MAX, "Batas pool 400M WRG terlampaui"
-    assert self.totalSupply + amount <= MAX_SUPPLY, "Cap 1 Miliar WRG tercapai"
-
-    self.commerce_pool_minted += amount
-    self.totalSupply += amount
-    self.balanceOf[beneficiary] += amount
-
-    log CommerceRewardMinted(beneficiary=beneficiary, amount=amount, activity=activity)
-    log Transfer(sender=empty(address), receiver=beneficiary, value=amount)
-    return True
-
-@external
-def mint(to: address, amount: uint256) -> bool:
-    """
-    @notice Minting WRG Resmi oleh Dompet Founder (Owner) dengan batas Hard-Cap 1 Miliar WRG
-    """
-    assert msg.sender == self.owner, "ACC Ditolak: Hanya Dompet Founder yang berhak Minting WRG"
-    assert to != empty(address), "Alamat tujuan tidak boleh nol"
-    assert self.totalSupply + amount <= MAX_SUPPLY, "Cap 1 Miliar WRG tercapai: Tidak bisa mencetak melebihi 1.000.000.000 WRG"
-
-    self.totalSupply += amount
-    self.balanceOf[to] += amount
-
-    log Transfer(sender=empty(address), receiver=to, value=amount)
-    return True
 
 @external
 def burn(amount: uint256) -> bool:
-    assert self.balanceOf[msg.sender] >= amount, "Saldo tidak mencukupi untuk burn"
+    assert amount > 0, "Zero burn amount"
+    assert self.balanceOf[msg.sender] >= amount, "Insufficient balance to burn"
     self.balanceOf[msg.sender] -= amount
     self.totalSupply -= amount
     self.total_burned += amount
@@ -158,8 +134,18 @@ def burn(amount: uint256) -> bool:
     log Transfer(sender=msg.sender, receiver=empty(address), value=amount)
     return True
 
+
+@external
+def set_governance_multisig(_new_governance: address):
+    assert msg.sender == self.governance_multisig, "Only governance multisig"
+    assert _new_governance != empty(address), "Zero governance address"
+    old_gov: address = self.governance_multisig
+    self.governance_multisig = _new_governance
+    log GovernanceUpdated(previousGovernance=old_gov, newGovernance=_new_governance)
+
+
 @external
 def toggle_pause():
-    assert msg.sender == self.governance_multisig or msg.sender == self.owner, "Hanya governance multi-sig"
+    assert msg.sender == self.governance_multisig, "Only governance multisig"
     self.paused = not self.paused
     log EmergencyPauseToggled(paused=self.paused)
