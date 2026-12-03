@@ -1,5 +1,7 @@
 # Warga Network — Smart Contract Suite (Vyper 0.4.3)
 
+[![Titanoboa & Vyper 0.4.3 Audit CI](https://github.com/Faang21/warga-contracts/actions/workflows/titanoboa-ci.yml/badge.svg)](https://github.com/Faang21/warga-contracts/actions/workflows/titanoboa-ci.yml)
+
 Official open-source smart contract suite for **Warga Network** ([warganetwork.org](https://warganetwork.org)) and **UMKM Rumahan Digital** ([umkmrumahan.com](https://umkmrumahan.com)) — a live Indonesian hyperlocal MSME super-app expanding its on-chain escrow, settlement, and KYC reputation layer onto **Arbitrum One** and **Arbitrum Orbit**.
 
 All 9 contracts are written in **Vyper `0.4.3`** (`# pragma version ^0.4.3`) with zero external dependencies and verified to compile cleanly with `vyper 0.4.3+commit.bff19ea2`.
@@ -41,19 +43,43 @@ We document privilege boundaries transparently for auditors and reviewers:
 - **`WargaSwapV3Pool.vy`**: Standard constant-product (`x * y = k`) pool with 0.30% LP fee, `min_amount_out` / `amount_min` slippage bounds, `MINIMUM_LIQUIDITY = 1000` locked on first deposit, and `@nonreentrant` across all state-changing calls. Assumes standard non-fee-on-transfer ERC-20 tokens.
 - **`IDRToken.vy` / `USDTToken.vy` / `JPYToken.vy`**: Explicitly **custodial fiat-settlement wrappers** (not algorithmic or over-collateralized DeFi stablecoins). Mint and burn are controlled by the designated reserve custodian matching off-chain fiat/QRIS settlement balances. On **Arbitrum One** mainnet, native canonical stablecoins (USDC/USDT) will be integrated directly alongside `MerchantEscrow.vy` and `MerchantKYCBadgeNFT.vy`.
 
-## Local Compilation Check (Vyper 0.4.3)
+## Automated Security & Invariant Fuzzing Suite (Titanoboa 0.2.8)
+
+Every push and pull request is automatically compiled and tested in GitHub Actions ([`.github/workflows/titanoboa-ci.yml`](.github/workflows/titanoboa-ci.yml)) using **Vyper `0.4.3`** and **Titanoboa `0.2.8`** ([`tests/test_warga_boa_audit.py`](tests/test_warga_boa_audit.py)):
+
+| Test Group | Coverage & Verification |
+| :--- | :--- |
+| Bytecode & Opcode Audit | Compiles all **9/9** `.vy` contracts with `0` warnings; disassembles `35,705` bytes of runtime bytecode verifying **`0 SELFDESTRUCT`** and **`0 DELEGATECALL`** |
+| `WargaCoin.vy` Supply & Access | Verifies `1,000,000,000 WRG` fixed genesis allocation (`400M` PoC / `200M` Treasury), absence of `mint()`, deflationary `burn()`, and governance-only `toggle_pause()` |
+| `IDR` / `USDT` / `JPY` Wrappers | Verifies owner-only `mint()` and `toggle_pause()` access control across all 3 settlement wrappers |
+| `MerchantKYCBadgeNFT.vy` | Verifies ERC-5192 `supportsInterface(0xb45a3c0e) == True`, `locked() == True`, Soulbound transfer/approval reverts, and minter-only minting |
+| `MerchantEscrow.vy` | Verifies self-escrow rejection, operator-only release, and settled `order_id` replay prevention |
+| `ValidatorRegistry.vy` | Verifies governance-only validator registration and slashing controls |
+| `WargaSwapV3Pool.vy` Fuzzing | **500-iteration** swap fuzzing verifying constant-product invariant $x \cdot y \ge k$ and strict `min_amount_out` slippage revert protection |
+| `WrgVault.vy` 10k Invariant Fuzz | **10,000-iteration** Titanoboa property-based fuzzing blocking duplicate signers, unauthorized drain attempts, sub-quorum executions, double-execution replays, and verifying exact balance conservation |
+
+### Run Locally (Vyper 0.4.3 + Titanoboa 0.2.8)
 
 ```bash
-pip install vyper==0.4.3
+pip install vyper==0.4.3 titanoboa==0.2.8 pytest
+
+# 1. Compile all 9 contracts
 for f in *.vy; do
   echo -n "Compiling $f... "
   vyper "$f" > /dev/null && echo "OK"
 done
+
+# 2. Run full Titanoboa security & 10,000-iteration invariant fuzzing suite
+pytest -v -s tests/test_warga_boa_audit.py
 ```
 
 ## Security Status
 
-These contracts have passed internal static checks and Vyper `0.4.3` compilation verification, and **have not yet undergone an independent third-party audit**. We are applying to the **Arbitrum Security Program** to commission an independent audit prior to **Arbitrum One** mainnet launch.
+These contracts pass automated **Vyper `0.4.3`** compilation (`0` warnings), runtime bytecode opcode verification (`0 SELFDESTRUCT`, `0 DELEGATECALL`), and an automated **Titanoboa `0.2.8`** security & **10,000-iteration** property-based invariant fuzzing suite (`8/8 PASS`) in GitHub Actions CI.
+
+- Full sanitized internal security & infrastructure audit report (including Lynis `81/100`, Gitleaks `0` leaks, RPC stress tests, and remediation log): **[`SECURITY_AUDIT.md`](SECURITY_AUDIT.md)**
+
+These contracts **have not yet undergone an independent third-party audit**. We are applying to the **Arbitrum Security Program** to commission an independent audit prior to **Arbitrum One** mainnet launch.
 
 ## Ecosystem Links
 
