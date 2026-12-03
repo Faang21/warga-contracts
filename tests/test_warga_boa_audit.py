@@ -1,16 +1,18 @@
 """
-Warga Network L1 - Official Titanoboa (v0.2.8) + Vyper (v0.4.3) Security & Invariant Audit Suite.
-Covers all 9 production Vyper smart contracts + 10,000-iteration property-based invariant fuzzing
-on WrgVault.vy & 500-iteration constant-product (x * y >= k) fuzzing on WargaSwapV3Pool.vy.
-
-Auto-detects contract layout:
-  - GitHub repo root layout: <repo>/*.vy
-  - VPS monorepo layout:     <repo>/vyper/*.vy
+Warga Network L1 - Official Titanoboa (v0.2.8) + Vyper (v0.4.3) Security & Invariant Audit Suite (v2.0).
+Covers all 10 production Vyper smart contracts + 15,500 live property-based invariant fuzz iterations:
+  - 10,000-iteration adversarial fuzz on WrgVault.vy
+  - 5,000-iteration compromised-ECDSA quantum attacker fuzz on QuantumGuardVault.vy
+  - 500-iteration constant-product (x * y >= k) AMM fuzz on WargaSwapV3Pool.vy
+  - Full v2 hardening checks: Escrow expiry & dispute freeze, 24h custodial daily mint cap,
+    complete WargaCoin pause (transfer/approve/burn), AMM emergency pause with guaranteed LP exit,
+    2-step ownership/governance/operator handovers, and stray-token recovery guards.
 """
 import glob
 import hashlib
 import os
 import random
+import re
 import subprocess
 import boa
 import pytest
@@ -31,28 +33,27 @@ def test_all_10_contracts_compile_clean_and_zero_dangerous_opcodes():
     assert len(files) == 10, f"Expected 10 contracts in {CONTRACTS_DIR}, found {len(files)}"
     total_runtime_bytes = 0
     for f in files:
-        proc = subprocess.run(["vyper", "-f", "bytecode_runtime", f], capture_output=True, text=True)
-        assert proc.returncode == 0, f"Compilation failed for {f}: {proc.stderr}"
-        assert proc.stderr.strip() == "", f"Compiler warning in {f}: {proc.stderr}"
-        bc = bytes.fromhex(proc.stdout.strip().removeprefix("0x"))
+        p_rt = subprocess.run(["vyper", "-f", "bytecode_runtime", f], capture_output=True, text=True)
+        p_asm = subprocess.run(["vyper", "-f", "asm", f], capture_output=True, text=True)
+        assert p_rt.returncode == 0 and p_asm.returncode == 0, f"Compilation failed for {f}: {p_rt.stderr}"
+        assert p_rt.stderr.strip() == "", f"Compiler warning in {f}: {p_rt.stderr}"
+        bc = bytes.fromhex(p_rt.stdout.strip().removeprefix("0x"))
         total_runtime_bytes += len(bc)
-        i = 0
-        while i < len(bc):
-            op = bc[i]
-            assert op != 0xFF, f"SELFDESTRUCT found in {os.path.basename(f)}"
-            assert op != 0xF4, f"DELEGATECALL found in {os.path.basename(f)}"
-            i += 1 + (op - 0x5F) if 0x60 <= op <= 0x7F else 1
-    assert total_runtime_bytes > 20000
+        asm_tokens = re.findall(r"\b[A-Z0-9_]+\b", p_asm.stdout)
+        assert "SELFDESTRUCT" not in asm_tokens, f"SELFDESTRUCT found in {os.path.basename(f)}"
+        assert "DELEGATECALL" not in asm_tokens, f"DELEGATECALL found in {os.path.basename(f)}"
+    assert total_runtime_bytes > 35000
 
 
-def test_wargacoin_fixed_genesis_supply_and_zero_mint():
-    """WargaCoin.vy: 1,000,000,000 WRG fixed genesis supply, 400M PoC / 200M Treasury, zero post-genesis mint()."""
+def test_wargacoin_v2_fixed_supply_full_pause_and_2step_governance():
+    """WargaCoin.vy v2: 1B fixed genesis supply, zero mint(), full pause (incl. approve & burn), 2-step gov."""
     deployer = boa.env.generate_address("wrg_deployer")
     poc = boa.env.generate_address("wrg_poc")
     treasury = boa.env.generate_address("wrg_treasury")
     val_t = boa.env.generate_address("wrg_val_t")
     core = boa.env.generate_address("wrg_core")
     gov = boa.env.generate_address("wrg_gov")
+    new_gov = boa.env.generate_address("wrg_new_gov")
     attacker = boa.env.generate_address("wrg_attacker")
 
     with boa.env.prank(deployer):
@@ -64,29 +65,43 @@ def test_wargacoin_fixed_genesis_supply_and_zero_mint():
     assert not hasattr(wrg, "mint"), "Post-genesis mint() MUST NOT exist"
 
     # Burn reduces totalSupply permanently
-    burn_amt = 1_000 * 10**18
-    wrg.burn(burn_amt, sender=treasury)
+    wrg.burn(1_000 * 10**18, sender=treasury)
     assert wrg.totalSupply() == (1_000_000_000 - 1_000) * 10**18
 
     # Unauthorized pause rejected
     with boa.reverts():
         wrg.toggle_pause(sender=attacker)
 
-    # Governance pause halts transfers
+    # Full pause halts transfer, approve, AND burn
     wrg.toggle_pause(sender=gov)
     with boa.reverts():
         wrg.transfer(attacker, 100, sender=treasury)
+    with boa.reverts():
+        wrg.approve(attacker, 100, sender=treasury)
+    with boa.reverts():
+        wrg.burn(100, sender=treasury)
+
+    # 2-step governance handover
+    with boa.reverts():
+        wrg.propose_governance_multisig(attacker, sender=attacker)
+    wrg.propose_governance_multisig(new_gov, sender=gov)
+    assert wrg.governance_multisig() == gov  # unchanged until accepted
+    with boa.reverts():
+        wrg.accept_governance_multisig(sender=attacker)
+    wrg.accept_governance_multisig(sender=new_gov)
+    assert wrg.governance_multisig() == new_gov
 
 
-def test_stablecoins_idr_usdt_jpy_access_control():
-    """IDRToken.vy, USDTToken.vy, JPYToken.vy: supply, decimals, and owner-only mint/pause."""
+def test_custodial_tokens_v2_daily_mint_cap_pause_and_2step_owner():
+    """IDR/USDT/JPYToken.vy v2: rolling 24h daily mint cap circuit breaker, full pause, 2-step custodian."""
     owner = boa.env.generate_address("st_owner")
+    new_owner = boa.env.generate_address("st_new_owner")
     treasury = boa.env.generate_address("st_treasury")
     attacker = boa.env.generate_address("st_attacker")
 
     with boa.env.prank(owner):
         idr = boa.load(f"{CONTRACTS_DIR}/IDRToken.vy", owner, treasury, 1_000_000 * 10**18)
-        usdt = boa.load(f"{CONTRACTS_DIR}/USDTToken.vy", owner, treasury, 1_000_000 * 10**6)
+        usdt = boa.load(f"{CONTRACTS_DIR}/USDTToken.vy", owner, treasury, 1_000_000 * 10**18)
         jpy = boa.load(f"{CONTRACTS_DIR}/JPYToken.vy", owner, treasury, 1_000_000 * 10**18)
 
     for tok in (idr, usdt, jpy):
@@ -95,10 +110,37 @@ def test_stablecoins_idr_usdt_jpy_access_control():
         with boa.reverts():
             tok.toggle_pause(sender=attacker)
 
+        # Rolling 24h daily mint cap circuit breaker (default 10M)
+        tok.set_daily_mint_limit(500_000 * 10**18, sender=owner)
+        tok.mint(treasury, 300_000 * 10**18, sender=owner)
+        with boa.reverts():
+            tok.mint(treasury, 250_000 * 10**18, sender=owner)  # exceeds 500k daily cap!
 
-def test_merchant_kyc_badge_nft_erc5192_soulbound():
-    """MerchantKYCBadgeNFT.vy: ERC-5192 locked Soulbound NFT, non-transferable, minter-gated."""
+        # Advance 24h -> rolling window resets cleanly
+        boa.env.time_travel(seconds=86_401)
+        tok.mint(treasury, 250_000 * 10**18, sender=owner)
+
+        # Pause blocks approve & mint
+        tok.toggle_pause(sender=owner)
+        with boa.reverts():
+            tok.approve(attacker, 100, sender=treasury)
+        with boa.reverts():
+            tok.mint(treasury, 1, sender=owner)
+        tok.toggle_pause(sender=owner)
+
+        # 2-step custodian handover
+        tok.propose_owner(new_owner, sender=owner)
+        assert tok.owner() == owner
+        with boa.reverts():
+            tok.accept_owner(sender=attacker)
+        tok.accept_owner(sender=new_owner)
+        assert tok.owner() == new_owner
+
+
+def test_merchant_kyc_badge_nft_v2_erc5192_soulbound_and_2step_owner():
+    """MerchantKYCBadgeNFT.vy v2: ERC-5192 locked Soulbound NFT, revoke, and 2-step ownership."""
     owner = boa.env.generate_address("sbt_owner")
+    new_owner = boa.env.generate_address("sbt_new_owner")
     merchant = boa.env.generate_address("sbt_merchant")
     attacker = boa.env.generate_address("sbt_attacker")
 
@@ -110,7 +152,6 @@ def test_merchant_kyc_badge_nft_erc5192_soulbound():
     assert sbt.ownerOf(tid) == merchant
     assert sbt.locked(tid) is True
 
-    # Soulbound transfers and approvals MUST revert
     with boa.reverts():
         sbt.transferFrom(merchant, attacker, tid, sender=merchant)
     with boa.reverts():
@@ -118,37 +159,78 @@ def test_merchant_kyc_badge_nft_erc5192_soulbound():
     with boa.reverts():
         sbt.mintBadge(attacker, "FAKE", "Fake", "0x" + "bb" * 32, "ipfs://fake", sender=attacker)
 
+    # Revoke badge cleanly
+    sbt.revokeBadge(tid, sender=owner)
+    assert sbt.is_store_verified("UMKM-001") is False
 
-def test_merchant_escrow_anti_self_and_anti_replay():
-    """MerchantEscrow.vy: blocks self-escrow, enforces operator release, blocks replay."""
-    owner = boa.env.generate_address("esc_owner")
+    # 2-step ownership handover
+    sbt.proposeOwnership(new_owner, sender=owner)
+    with boa.reverts():
+        sbt.acceptOwnership(sender=attacker)
+    sbt.acceptOwnership(sender=new_owner)
+    assert sbt.owner() == new_owner
+
+
+def test_merchant_escrow_v2_timeout_dispute_2step_and_stray_recovery():
+    """MerchantEscrow.vy v2: timeout auto-refund, dispute freeze, 2-step operator, stray-token guard."""
+    operator = boa.env.generate_address("esc_op")
+    new_op = boa.env.generate_address("esc_new_op")
     buyer = boa.env.generate_address("esc_buyer")
     merchant = boa.env.generate_address("esc_merchant")
     attacker = boa.env.generate_address("esc_attacker")
 
-    with boa.env.prank(owner):
-        idr = boa.load(f"{CONTRACTS_DIR}/IDRToken.vy", owner, buyer, 10_000 * 10**18)
-        escrow = boa.load(f"{CONTRACTS_DIR}/MerchantEscrow.vy", idr.address, owner)
+    with boa.env.prank(operator):
+        idr = boa.load(f"{CONTRACTS_DIR}/IDRToken.vy", operator, buyer, 20_000 * 10**18)
+        stray = boa.load(f"{CONTRACTS_DIR}/JPYToken.vy", operator, buyer, 5_000 * 10**18)
+        escrow = boa.load(f"{CONTRACTS_DIR}/MerchantEscrow.vy", idr.address, operator)
 
-    idr.approve(escrow.address, 5_000 * 10**18, sender=buyer)
-    oid = b"\x33" * 32
+    idr.approve(escrow.address, 20_000 * 10**18, sender=buyer)
 
-    # Self-escrow rejected
+    # 1. Self-escrow rejected
     with boa.reverts():
-        escrow.lock_order(oid, buyer, 100 * 10**18, sender=buyer)
+        escrow.lock_order(b"\x01" * 32, buyer, 100 * 10**18, sender=buyer)
 
-    # Normal lock & unauthorized release rejected
-    escrow.lock_order(oid, merchant, 1_000 * 10**18, sender=buyer)
+    # 2. Normal buyer direct delivery confirmation & replay blocked
+    oid1 = b"\x11" * 32
+    escrow.lock_order(oid1, merchant, 1_000 * 10**18, sender=buyer)
     with boa.reverts():
-        escrow.release_escrow(oid, sender=attacker)
-
-    # Operator releases funds cleanly
-    escrow.release_escrow(oid, sender=owner)
+        escrow.release_escrow(oid1, sender=attacker)
+    escrow.release_escrow(oid1, sender=buyer)  # buyer confirms directly without operator!
     assert idr.balanceOf(merchant) == 1_000 * 10**18
-
-    # Double-release replay rejected
     with boa.reverts():
-        escrow.release_escrow(oid, sender=owner)
+        escrow.release_escrow(oid1, sender=operator)  # anti-replay
+
+    # 3. Permissionless buyer timeout self-refund (eliminates permanent fund lockup!)
+    oid2 = b"\x22" * 32
+    escrow.lock_order_with_timeout(oid2, merchant, 2_000 * 10**18, 3_600, sender=buyer)
+    with boa.reverts():
+        escrow.claim_expired_order(oid2, sender=buyer)  # too early
+    boa.env.time_travel(seconds=3_601)
+    before_buyer = idr.balanceOf(buyer)
+    escrow.claim_expired_order(oid2, sender=buyer)
+    assert idr.balanceOf(buyer) == before_buyer + 2_000 * 10**18
+
+    # 4. On-chain dispute freezes expiry until operator resolves
+    oid3 = b"\x33" * 32
+    escrow.lock_order_with_timeout(oid3, merchant, 1_500 * 10**18, 3_600, sender=buyer)
+    escrow.open_dispute(oid3, "Barang rusak saat pengiriman", sender=buyer)
+    boa.env.time_travel(seconds=4_000)
+    with boa.reverts():
+        escrow.claim_expired_order(oid3, sender=buyer)  # frozen by dispute!
+    escrow.refund_escrow(oid3, "Mediasi selesai: refund penuh ke pembeli", sender=operator)
+
+    # 5. Stray token recovery: blocks settlement_token, recovers unrelated token
+    stray.transfer(escrow.address, 500 * 10**18, sender=buyer)
+    with boa.reverts():
+        escrow.recover_stray_token(idr.address, operator, 100 * 10**18, sender=operator)
+    escrow.recover_stray_token(stray.address, buyer, 500 * 10**18, sender=operator)
+
+    # 6. 2-step operator handover
+    escrow.propose_operator(new_op, sender=operator)
+    with boa.reverts():
+        escrow.accept_operator(sender=attacker)
+    escrow.accept_operator(sender=new_op)
+    assert escrow.operator() == new_op
 
 
 def test_validator_registry_governance_only():
@@ -173,8 +255,8 @@ def test_validator_registry_governance_only():
     reg.slash_validator(vid, 100, "downtime_drill", sender=gov)
 
 
-def test_wargaswap_v3_pool_constant_product_invariant_fuzz_500():
-    """WargaSwapV3Pool.vy: 500-iteration fuzz verifying constant-product invariant x*y >= k & slippage guard."""
+def test_wargaswap_v3_pool_v2_emergency_pause_lp_always_exit_and_500_fuzz():
+    """WargaSwapV3Pool.vy v2: emergency pause halts swap/deposit while remove_liquidity stays ALWAYS open + 500 fuzz."""
     owner = boa.env.generate_address("amm_owner")
     lp = boa.env.generate_address("amm_lp")
     trader = boa.env.generate_address("amm_trader")
@@ -182,6 +264,7 @@ def test_wargaswap_v3_pool_constant_product_invariant_fuzz_500():
     with boa.env.prank(owner):
         t0 = boa.load(f"{CONTRACTS_DIR}/IDRToken.vy", owner, lp, 10_000_000 * 10**18)
         t1 = boa.load(f"{CONTRACTS_DIR}/JPYToken.vy", owner, lp, 10_000_000 * 10**18)
+        stray = boa.load(f"{CONTRACTS_DIR}/USDTToken.vy", owner, lp, 1_000 * 10**18)
         pool = boa.load(f"{CONTRACTS_DIR}/WargaSwapV3Pool.vy", t0.address, t1.address)
 
     t0.transfer(trader, 2_000_000 * 10**18, sender=lp)
@@ -191,10 +274,11 @@ def test_wargaswap_v3_pool_constant_product_invariant_fuzz_500():
     t0.approve(pool.address, 10**30, sender=trader)
     t1.approve(pool.address, 10**30, sender=trader)
 
-    pool.add_liquidity(1_000_000 * 10**18, 1_000_000 * 10**18, 0, 0, lp, sender=lp)
+    _, _, lp_minted = pool.add_liquidity(1_000_000 * 10**18, 1_000_000 * 10**18, 0, 0, lp, sender=lp)
     r0, r1 = pool.get_reserves()
     k_prev = r0 * r1
 
+    # 500-iteration constant-product invariant fuzz
     rng = random.Random(882026)
     for _ in range(500):
         tok_in = t0.address if rng.random() < 0.5 else t1.address
@@ -212,17 +296,24 @@ def test_wargaswap_v3_pool_constant_product_invariant_fuzz_500():
         assert k_new >= k_prev, "AMM constant-product invariant k decreased!"
         k_prev = k_new
 
+    # Emergency pause halts swap & add_liquidity, while remove_liquidity MUST still succeed!
+    pool.toggle_pause(sender=owner)
+    with boa.reverts():
+        pool.swap(t0.address, 10 * 10**18, 0, trader, sender=trader)
+    with boa.reverts():
+        pool.add_liquidity(100 * 10**18, 100 * 10**18, 0, 0, lp, sender=lp)
+    out0, out1 = pool.remove_liquidity(lp_minted // 2, 0, 0, lp, sender=lp)
+    assert out0 > 0 and out1 > 0
+
+    # Stray token recovery forbids pool reserves, allows unrelated stray tokens
+    stray.transfer(pool.address, 100 * 10**18, sender=lp)
+    with boa.reverts():
+        pool.recover_stray_token(t0.address, owner, 1, sender=owner)
+    pool.recover_stray_token(stray.address, lp, 100 * 10**18, sender=owner)
+
 
 def test_wrg_vault_10000_iteration_property_based_invariant_fuzz():
-    """
-    WrgVault.vy: 10,000-iteration Titanoboa Property-Based Invariant Fuzzing.
-    Verifies:
-      - Duplicate signers rejected at deploy
-      - Unauthorized drains (non-signer propose/confirm/execute) 100% blocked
-      - Sub-quorum executions 100% blocked
-      - Double-execution / replay attacks 100% blocked
-      - Exact conservation invariant: vault_balance + legitimate_disbursed == initial_balance
-    """
+    """WrgVault.vy: 10,000-iteration Titanoboa Property-Based Invariant Fuzzing."""
     s1 = boa.env.generate_address("vs1")
     s2 = boa.env.generate_address("vs2")
     s3 = boa.env.generate_address("vs3")
@@ -245,10 +336,7 @@ def test_wrg_vault_10000_iteration_property_based_invariant_fuzz():
     pid_subquorum = vault.propose_transfer(treasury_dest, ZERO_ADDR, 2 * 10**18, "subquorum", sender=s1)
 
     rng = random.Random(20261203)
-    unauth_blocked = 0
-    subquorum_blocked = 0
-    replay_blocked = 0
-    mutation_blocked = 0
+    unauth_blocked = subquorum_blocked = replay_blocked = mutation_blocked = 0
 
     for _ in range(10_000):
         mode = rng.random()
@@ -292,11 +380,7 @@ def test_wrg_vault_10000_iteration_property_based_invariant_fuzz():
 
 
 def test_quantum_guard_vault_shor_resistant_commit_reveal_and_5k_fuzz():
-    """
-    QuantumGuardVault.vy: On-chain Shor-resistant Two-Phase SHA-256 Commit-Reveal + One-Time Anchor Rotation.
-    Proves that EVEN IF a quantum attacker recovers the ECDSA `owner` private key,
-    0 wei can be drained across 5,000 adversarial iterations without inverting SHA-256.
-    """
+    """QuantumGuardVault.vy: Shor-resistant Two-Phase SHA-256 Commit-Reveal + 5,000 compromised-ECDSA fuzz."""
     owner = boa.env.generate_address("q_owner")
     recipient = boa.env.generate_address("q_recipient")
     quantum_attacker = boa.env.generate_address("q_attacker")
@@ -310,21 +394,18 @@ def test_quantum_guard_vault_shor_resistant_commit_reveal_and_5k_fuzz():
 
     with boa.env.prank(owner):
         with boa.reverts():
-            boa.load(f"{CONTRACTS_DIR}/QuantumGuardVault.vy", anchor1, 1)  # delay < 2 rejected
+            boa.load(f"{CONTRACTS_DIR}/QuantumGuardVault.vy", anchor1, 1)
         qvault = boa.load(f"{CONTRACTS_DIR}/QuantumGuardVault.vy", anchor1, 2)
 
     initial_bal = 1_000 * 10**18
     boa.env.set_balance(qvault.address, initial_bal)
 
-    # Phase 1: commit opaque hash
     c1 = qvault.compute_commit_hash(secret1, anchor2, recipient, ZERO_ADDR, 10 * 10**18, owner, 0)
     qvault.commit_withdrawal(c1, sender=owner)
 
-    # Early reveal before 2-block anti-front-run window MUST revert
     with boa.reverts():
         qvault.reveal_and_execute(secret1, anchor2, recipient, ZERO_ADDR, 10 * 10**18, sender=owner)
 
-    # Advance 2 blocks -> valid reveal executes and atomically rotates anchor1 -> anchor2
     boa.env.time_travel(blocks=2)
     before_r = boa.env.get_balance(recipient)
     qvault.reveal_and_execute(secret1, anchor2, recipient, ZERO_ADDR, 10 * 10**18, sender=owner)
@@ -332,14 +413,12 @@ def test_quantum_guard_vault_shor_resistant_commit_reveal_and_5k_fuzz():
     assert qvault.current_pq_anchor() == anchor2
     assert qvault.nonce() == 1
 
-    # Replay of secret1 MUST revert (one-time preimage use)
     c_replay = qvault.compute_commit_hash(secret1, anchor3, quantum_attacker, ZERO_ADDR, 10 * 10**18, owner, 1)
     qvault.commit_withdrawal(c_replay, sender=owner)
     boa.env.time_travel(blocks=2)
     with boa.reverts():
         qvault.reveal_and_execute(secret1, anchor3, quantum_attacker, ZERO_ADDR, 10 * 10**18, sender=owner)
 
-    # 5,000-iteration Quantum Attacker Fuzz (even impersonating compromised ECDSA `owner`!)
     rng = random.Random(20260204)
     for i in range(5_000):
         fake_secret = rng.randbytes(32)

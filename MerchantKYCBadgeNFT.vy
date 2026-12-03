@@ -15,6 +15,13 @@ event Transfer:
 event Locked:
     tokenId: indexed(uint256)
 
+event Unlocked:
+    tokenId: uint256
+
+event OwnershipProposed:
+    currentOwner: indexed(address)
+    pendingOwner: indexed(address)
+
 event MerchantKYCBadgeMinted:
     tokenId: indexed(uint256)
     recipient: indexed(address)
@@ -42,6 +49,7 @@ symbol: public(String[32])
 
 # Roles
 owner: public(address)
+pending_owner: public(address)
 minter: public(address)
 
 # Counters
@@ -202,6 +210,7 @@ def revokeBadge(tokenId: uint256):
     self.is_store_verified[store_id] = False
     self.store_to_token_id[store_id] = 0
 
+    log Unlocked(tokenId=tokenId)
     log Transfer(sender=holder, receiver=empty(address), tokenId=tokenId)
     log MerchantKYCBadgeRevoked(tokenId=tokenId, storeId=store_id, revokedBy=msg.sender)
 
@@ -231,3 +240,22 @@ def safeTransferFrom(
     data: Bytes[1024] = b""
 ):
     raise "Soulbound: token is non-transferable"
+
+
+@external
+def proposeOwnership(new_owner: address):
+    """Step 1 of 2-step ownership handover."""
+    assert msg.sender == self.owner, "Only owner"
+    assert new_owner != empty(address), "Zero address"
+    self.pending_owner = new_owner
+    log OwnershipProposed(currentOwner=self.owner, pendingOwner=new_owner)
+
+
+@external
+def acceptOwnership():
+    """Step 2 of 2-step ownership handover."""
+    assert msg.sender == self.pending_owner, "Only pending owner"
+    old_owner: address = self.owner
+    self.owner = msg.sender
+    self.pending_owner = empty(address)
+    log OwnershipTransferred(previousOwner=old_owner, newOwner=msg.sender)

@@ -10,17 +10,17 @@ All 9 contracts are written in **Vyper `0.4.3`** (`# pragma version ^0.4.3`) wit
 
 | File | Description | Exact SLOC |
 | :--- | :--- | ---: |
-| `MerchantEscrow.vy` | Atomic buyer–merchant order escrow with settled `order_id` replay protection and `@nonreentrant` CEI guards | 76 |
-| `WrgVault.vy` | M-of-N multi-sig treasury & reserve vault with duplicate-signer prevention and native ETH/ERC-20 support | 90 |
-| `WargaSwapV3Pool.vy` | Constant-product AMM pool (`x * y = k`, 0.30% LP fee) with `add_liquidity`, `remove_liquidity`, `swap`, slippage bounds, and `MINIMUM_LIQUIDITY` inflation lock *(filename retained for link compatibility; implements `x * y = k`, not Uniswap V3 ticks)* | 167 |
-| `MerchantKYCBadgeNFT.vy` | True **ERC-721 + ERC-5192 Soulbound NFT** (`WRGBADGE`) for e-KYC verified users/merchants; transfers & approvals permanently revert, supports `revokeBadge`, stores SHA-256 hashes only (no PII) | 167 |
-| `ValidatorRegistry.vy` | Governance-managed validator registry, stake weight accounting, and slashing (blocks re-registration of jailed IDs) | 89 |
-| `WargaCoin.vy` | Utility & governance ERC-20 (`WRG`) with **100% fixed 1,000,000,000 genesis supply** minted directly into 4 allocation vaults; **zero post-genesis mint functions** anywhere in the contract, strictly deflationary via `burn()` | 107 |
-| `IDRToken.vy` | Custodial IDR-denominated settlement ERC-20 wrapper (`IDR`) controlled by authorized reserve custodian | 102 |
-| `USDTToken.vy` | Custodial USD-denominated settlement ERC-20 wrapper (`USDT`) for Warga L1; native USDC/USDT preferred on Arbitrum One | 102 |
-| `JPYToken.vy` | Custodial JPY-denominated settlement ERC-20 wrapper (`JPY`) for cross-border remittance accounting | 102 |
-| `QuantumGuardVault.vy` | **On-Chain Shor-Resistant Two-Phase SHA-256 Commit-Reveal Vault** with `>= 2`-block anti-front-running delay and atomic one-time quantum anchor rotation (protects reserves even if ECDSA key is compromised) | 166 |
-| **Total** | **10 Vyper 0.4.3 Contracts (Compiled & Verified)** | **1,168 SLOC** |
+| `MerchantEscrow.vy` | Atomic buyer–merchant escrow with per-order **timeout expiry (`claim_expired_order`)**, **on-chain dispute freeze (`open_dispute`)**, 2-step operator handover, stray-token recovery & `@nonreentrant` CEI guards | 167 |
+| `WrgVault.vy` | M-of-N multi-sig treasury & reserve vault with duplicate-signer prevention and native ETH/ERC-20 support | 97 |
+| `WargaSwapV3Pool.vy` | Constant-product AMM pool (`x * y = k`, 0.30% LP fee) with emergency pause (keeping `remove_liquidity` ALWAYS open), 2-step owner, stray-token guard & `MINIMUM_LIQUIDITY` lock *(filename retained for link compatibility; implements `x * y = k`, not Uniswap V3 ticks)* | 218 |
+| `MerchantKYCBadgeNFT.vy` | True **ERC-721 + ERC-5192 Soulbound NFT** (`WRGBADGE`) with permanent transfer/approval reverts, `Unlocked` + `Revoked` events, 2-step ownership handover, and SHA-256 hash-only storage (zero PII) | 196 |
+| `ValidatorRegistry.vy` | Governance-managed validator registry, stake weight accounting, and slashing (blocks re-registration of jailed IDs) | 95 |
+| `WargaCoin.vy` | Utility & governance ERC-20 (`WRG`) with **100% fixed 1,000,000,000 genesis supply**; **zero post-genesis mint functions**, complete emergency pause (`transfer`/`approve`/`burn`), and 2-step governance handover | 129 |
+| `IDRToken.vy` | Custodial IDR settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover | 150 |
+| `USDTToken.vy` | Custodial USD settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover *(native USDC/USDT preferred on Arbitrum One)* | 150 |
+| `JPYToken.vy` | Custodial JPY settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover | 150 |
+| `QuantumGuardVault.vy` | **On-Chain Shor-Resistant Two-Phase SHA-256 Commit-Reveal Vault** with `>= 2`-block anti-front-running delay and atomic one-time quantum anchor rotation | 166 |
+| **Total** | **10 Vyper 0.4.3 Contracts (Hardened v2 — 0 Warnings, 0 Dangerous Opcodes)** | **1,518 SLOC** |
 
 ## Live Genesis Supply Allocation (`1,000,000,000 WRG` Fixed — 100% Minted at Genesis)
 

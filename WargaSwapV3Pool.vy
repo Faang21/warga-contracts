@@ -35,6 +35,17 @@ event Sync:
     reserve0: uint256
     reserve1: uint256
 
+event PoolPauseToggled:
+    paused: bool
+
+event OwnerProposed:
+    currentOwner: indexed(address)
+    pendingOwner: indexed(address)
+
+event OwnerTransferred:
+    previousOwner: indexed(address)
+    newOwner: indexed(address)
+
 FEE_BPS: public(constant(uint256)) = 30        # 0.30% LP swap fee
 BPS_DENOM: public(constant(uint256)) = 10_000
 MINIMUM_LIQUIDITY: public(constant(uint256)) = 1000
@@ -46,6 +57,9 @@ reserve1: public(uint256)
 
 total_supply: public(uint256)
 lp_balance: public(HashMap[address, uint256])
+owner: public(address)
+pending_owner: public(address)
+paused: public(bool)
 
 
 @deploy
@@ -54,6 +68,8 @@ def __init__(_token0: address, _token1: address):
     assert _token0 != _token1, "Identical token addresses"
     self.token0 = _token0
     self.token1 = _token1
+    self.owner = msg.sender
+    self.paused = False
 
 
 @external
@@ -91,6 +107,7 @@ def add_liquidity(
     amount1_min: uint256,
     recipient: address
 ) -> (uint256, uint256, uint256):
+    assert not self.paused, "Pool paused"
     assert recipient != empty(address) and recipient != self, "Invalid recipient"
     assert amount0_desired > 0 and amount1_desired > 0, "Zero deposit amount"
 
@@ -183,6 +200,7 @@ def swap(
     min_amount_out: uint256,
     recipient: address
 ) -> uint256:
+    assert not self.paused, "Pool paused"
     assert recipient != empty(address) and recipient != self, "Invalid recipient"
     assert token_in == self.token0 or token_in == self.token1, "Invalid input token"
     assert amount_in > 0, "Zero input amount"
@@ -215,3 +233,39 @@ def swap(
     log Swap(sender=msg.sender, recipient=recipient, tokenIn=token_in, amountIn=amount_in, amountOut=amount_out)
     log Sync(reserve0=self.reserve0, reserve1=self.reserve1)
     return amount_out
+
+
+@external
+def toggle_pause():
+    """Emergency circuit breaker halting swaps/deposits; remove_liquidity ALWAYS stays open."""
+    assert msg.sender == self.owner, "Only owner"
+    self.paused = not self.paused
+    log PoolPauseToggled(paused=self.paused)
+
+
+@external
+def propose_owner(new_owner: address):
+    assert msg.sender == self.owner, "Only owner"
+    assert new_owner != empty(address), "Zero address"
+    self.pending_owner = new_owner
+    log OwnerProposed(currentOwner=self.owner, pendingOwner=new_owner)
+
+
+@external
+def accept_owner():
+    assert msg.sender == self.pending_owner, "Only pending owner"
+    old_owner: address = self.owner
+    self.owner = msg.sender
+    self.pending_owner = empty(address)
+    log OwnerTransferred(previousOwner=old_owner, newOwner=msg.sender)
+
+
+@external
+@nonreentrant
+def recover_stray_token(token: address, to: address, amount: uint256):
+    """Recover unrelated tokens sent accidentally; strictly forbids touching pool reserves."""
+    assert msg.sender == self.owner, "Only owner"
+    assert token != self.token0 and token != self.token1, "Cannot recover pool reserve token"
+    assert token != empty(address) and to != empty(address), "Zero address"
+    ok: bool = extcall IERC20(token).transfer(to, amount)
+    assert ok, "Recovery transfer failed"
