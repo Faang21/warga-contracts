@@ -1,11 +1,14 @@
 # pragma version ^0.4.3
 """
-@title MerchantEscrow v2 (Timeout, On-Chain Dispute & 2-Step Operator)
+@title MerchantEscrow v2.1 (Trust-Minimized: Dispute-Only Operator + 24h Timelock + Expiry)
 @license MIT
 @notice Atomic buyer-merchant order escrow for UMKM Rumahan & Warga Network.
-@dev Eliminates permanent fund lockup via per-order expiry + permissionless buyer refund,
-     adds on-chain dispute flag freezing expiry for multisig mediation, enforces
-     nonreentrant CEI guards, 2-step operator handover, and stray-token recovery.
+@dev Trust-minimized design:
+     - Normal orders: ONLY buyer can release_escrow(); ONLY merchant can refund_escrow();
+       buyer can permissionlessly reclaim via claim_expired_order() after timeout.
+     - Operator CANNOT touch normal undisputed orders under any circumstance.
+     - Operator can ONLY intervene via resolve_dispute() AFTER buyer or merchant explicitly
+       opens an on-chain dispute AND a mandatory 24-hour dispute timelock has elapsed.
 """
 
 from ethereum.ercs import IERC20
@@ -17,23 +20,37 @@ event EscrowLocked:
     amount: uint256
     expires_at: uint256
 
-event EscrowReleased:
+event EscrowReleasedByBuyer:
     order_id: indexed(bytes32)
+    buyer: indexed(address)
     merchant: indexed(address)
     amount: uint256
-    released_by: indexed(address)
 
-event EscrowRefunded:
+event EscrowRefundedByMerchant:
+    order_id: indexed(bytes32)
+    merchant: indexed(address)
+    buyer: indexed(address)
+    amount: uint256
+    reason: String[128]
+
+event EscrowExpiredClaimed:
     order_id: indexed(bytes32)
     buyer: indexed(address)
     amount: uint256
-    refunded_by: indexed(address)
-    reason: String[128]
 
 event EscrowDisputed:
     order_id: indexed(bytes32)
     opened_by: indexed(address)
+    disputed_at: uint256
     reason: String[128]
+
+event DisputeResolvedByOperator:
+    order_id: indexed(bytes32)
+    operator: indexed(address)
+    recipient: indexed(address)
+    amount: uint256
+    released_to_merchant: bool
+    resolution_note: String[128]
 
 event OperatorProposed:
     current_operator: indexed(address)
@@ -48,13 +65,15 @@ struct Order:
     merchant: address
     amount: uint256
     expires_at: uint256
+    disputed_at: uint256
     is_active: bool
     is_settled: bool
     is_disputed: bool
 
-MIN_TIMEOUT: public(constant(uint256)) = 3_600       # 1 hour
-DEFAULT_TIMEOUT: public(constant(uint256)) = 604_800 # 7 days
-MAX_TIMEOUT: public(constant(uint256)) = 7_776_000   # 90 days
+MIN_TIMEOUT: public(constant(uint256)) = 3_600         # 1 hour
+DEFAULT_TIMEOUT: public(constant(uint256)) = 604_800   # 7 days
+MAX_TIMEOUT: public(constant(uint256)) = 7_776_000     # 90 days
+DISPUTE_TIMELOCK: public(constant(uint256)) = 86_400   # 24 hours mandatory timelock
 
 orders: public(HashMap[bytes32, Order])
 settlement_token: public(address)
@@ -86,6 +105,7 @@ def _lock(order_id: bytes32, merchant: address, amount: uint256, timeout_sec: ui
         merchant=merchant,
         amount=amount,
         expires_at=expiry,
+        disputed_at=0,
         is_active=True,
         is_settled=False,
         is_disputed=False
@@ -114,26 +134,11 @@ def lock_order_with_timeout(order_id: bytes32, merchant: address, amount: uint25
 
 @external
 @nonreentrant
-def open_dispute(order_id: bytes32, reason: String[128]) -> bool:
-    """Buyer or merchant raises an on-chain dispute, freezing auto-expiry pending arbitration."""
-    order: Order = self.orders[order_id]
-    assert order.is_active and not order.is_settled, "Order not active"
-    assert not order.is_disputed, "Already disputed"
-    assert msg.sender == order.buyer or msg.sender == order.merchant, "Only buyer or merchant"
-    assert len(reason) > 0, "Empty dispute reason"
-
-    self.orders[order_id].is_disputed = True
-    log EscrowDisputed(order_id=order_id, opened_by=msg.sender, reason=reason)
-    return True
-
-
-@external
-@nonreentrant
 def release_escrow(order_id: bytes32) -> bool:
-    """Buyer confirms delivery or dispute operator resolves in favor of merchant."""
+    """Buyer directly confirms delivery and releases funds to merchant. Operator CANNOT call this."""
     order: Order = self.orders[order_id]
     assert order.is_active and not order.is_settled, "Order not active"
-    assert msg.sender == order.buyer or msg.sender == self.operator, "Only buyer or operator"
+    assert msg.sender == order.buyer, "Only buyer can release"
 
     self.orders[order_id].is_active = False
     self.orders[order_id].is_settled = True
@@ -141,17 +146,17 @@ def release_escrow(order_id: bytes32) -> bool:
     success: bool = extcall IERC20(self.settlement_token).transfer(order.merchant, order.amount)
     assert success, "ERC-20 transfer to merchant failed"
 
-    log EscrowReleased(order_id=order_id, merchant=order.merchant, amount=order.amount, released_by=msg.sender)
+    log EscrowReleasedByBuyer(order_id=order_id, buyer=msg.sender, merchant=order.merchant, amount=order.amount)
     return True
 
 
 @external
 @nonreentrant
 def refund_escrow(order_id: bytes32, reason: String[128]) -> bool:
-    """Merchant cancels voluntarily or dispute operator refunds buyer."""
+    """Merchant voluntarily refunds buyer. Operator CANNOT call this."""
     order: Order = self.orders[order_id]
     assert order.is_active and not order.is_settled, "Order not active"
-    assert msg.sender == order.merchant or msg.sender == self.operator, "Only merchant or operator"
+    assert msg.sender == order.merchant, "Only merchant can refund"
 
     self.orders[order_id].is_active = False
     self.orders[order_id].is_settled = True
@@ -159,7 +164,7 @@ def refund_escrow(order_id: bytes32, reason: String[128]) -> bool:
     success: bool = extcall IERC20(self.settlement_token).transfer(order.buyer, order.amount)
     assert success, "ERC-20 refund to buyer failed"
 
-    log EscrowRefunded(order_id=order_id, buyer=order.buyer, amount=order.amount, refunded_by=msg.sender, reason=reason)
+    log EscrowRefundedByMerchant(order_id=order_id, merchant=msg.sender, buyer=order.buyer, amount=order.amount, reason=reason)
     return True
 
 
@@ -179,7 +184,55 @@ def claim_expired_order(order_id: bytes32) -> bool:
     success: bool = extcall IERC20(self.settlement_token).transfer(order.buyer, order.amount)
     assert success, "ERC-20 expiry refund failed"
 
-    log EscrowRefunded(order_id=order_id, buyer=order.buyer, amount=order.amount, refunded_by=msg.sender, reason="TIMEOUT_EXPIRED")
+    log EscrowExpiredClaimed(order_id=order_id, buyer=order.buyer, amount=order.amount)
+    return True
+
+
+@external
+@nonreentrant
+def open_dispute(order_id: bytes32, reason: String[128]) -> bool:
+    """Buyer or merchant opens an on-chain dispute, starting the mandatory 24h timelock."""
+    order: Order = self.orders[order_id]
+    assert order.is_active and not order.is_settled, "Order not active"
+    assert not order.is_disputed, "Already disputed"
+    assert msg.sender == order.buyer or msg.sender == order.merchant, "Only buyer or merchant"
+    assert len(reason) > 0, "Empty dispute reason"
+
+    self.orders[order_id].is_disputed = True
+    self.orders[order_id].disputed_at = block.timestamp
+    log EscrowDisputed(order_id=order_id, opened_by=msg.sender, disputed_at=block.timestamp, reason=reason)
+    return True
+
+
+@external
+@nonreentrant
+def resolve_dispute(order_id: bytes32, release_to_merchant: bool, resolution_note: String[128]) -> bool:
+    """
+    Dispute arbitrator (intended to be multisig) resolves an actively disputed order
+    ONLY AFTER the mandatory 24-hour dispute timelock has elapsed.
+    """
+    order: Order = self.orders[order_id]
+    assert msg.sender == self.operator, "Only dispute operator"
+    assert order.is_active and not order.is_settled, "Order not active"
+    assert order.is_disputed, "Order is not disputed"
+    assert block.timestamp >= order.disputed_at + DISPUTE_TIMELOCK, "Dispute timelock active"
+    assert len(resolution_note) > 0, "Empty resolution note"
+
+    self.orders[order_id].is_active = False
+    self.orders[order_id].is_settled = True
+
+    target: address = order.merchant if release_to_merchant else order.buyer
+    success: bool = extcall IERC20(self.settlement_token).transfer(target, order.amount)
+    assert success, "Dispute settlement transfer failed"
+
+    log DisputeResolvedByOperator(
+        order_id=order_id,
+        operator=msg.sender,
+        recipient=target,
+        amount=order.amount,
+        released_to_merchant=release_to_merchant,
+        resolution_note=resolution_note
+    )
     return True
 
 

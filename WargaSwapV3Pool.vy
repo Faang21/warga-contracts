@@ -1,14 +1,28 @@
 # pragma version ^0.4.3
 """
-@title WargaSwap AMM Pool (Constant-Product x * y = k)
+@title WargaSwap Constant-Product AMM Pool with Standard ERC-20 LP Token (WRG-LP)
 @license MIT
-@notice Constant-product Automated Market Maker pool with 0.30% LP swap fee,
-        slippage protection, minimum-liquidity inflation guard, and @nonreentrant safety.
+@notice Constant-product Automated Market Maker (x * y = k, 0.30% LP fee) issuing standard
+        transferable ERC-20 LP tokens (implements IERC20), with slippage protection,
+        MINIMUM_LIQUIDITY first-depositor inflation lock, emergency pause (keeping
+        remove_liquidity ALWAYS open), 2-step ownership, and stray-token recovery.
 @dev File retained as WargaSwapV3Pool.vy for backwards link compatibility; implements a
-     battle-tested x * y = k invariant (not concentrated-liquidity ticks) for minimal attack surface.
+     battle-tested Uniswap-V2 style constant-product x * y = k invariant (not Uniswap V3 ticks).
 """
 
 from ethereum.ercs import IERC20
+
+implements: IERC20
+
+event Transfer:
+    sender: indexed(address)
+    receiver: indexed(address)
+    value: uint256
+
+event Approval:
+    owner: indexed(address)
+    spender: indexed(address)
+    value: uint256
 
 event LiquidityAdded:
     provider: indexed(address)
@@ -49,14 +63,22 @@ event OwnerTransferred:
 FEE_BPS: public(constant(uint256)) = 30        # 0.30% LP swap fee
 BPS_DENOM: public(constant(uint256)) = 10_000
 MINIMUM_LIQUIDITY: public(constant(uint256)) = 1000
+DEAD_ADDRESS: public(constant(address)) = 0x000000000000000000000000000000000000dEaD
 
+# Standard ERC-20 LP Token metadata & storage
+name: public(String[32])
+symbol: public(String[12])
+decimals: public(uint8)
+totalSupply: public(uint256)
+balanceOf: public(HashMap[address, uint256])
+allowance: public(HashMap[address, HashMap[address, uint256]])
+
+# AMM Pool state
 token0: public(address)
 token1: public(address)
 reserve0: public(uint256)
 reserve1: public(uint256)
 
-total_supply: public(uint256)
-lp_balance: public(HashMap[address, uint256])
 owner: public(address)
 pending_owner: public(address)
 paused: public(bool)
@@ -66,11 +88,62 @@ paused: public(bool)
 def __init__(_token0: address, _token1: address):
     assert _token0 != empty(address) and _token1 != empty(address), "Zero token address"
     assert _token0 != _token1, "Identical token addresses"
+    self.name = "WargaSwap LP Token"
+    self.symbol = "WRG-LP"
+    self.decimals = 18
     self.token0 = _token0
     self.token1 = _token1
     self.owner = msg.sender
     self.paused = False
 
+
+# ==================== STANDARD ERC-20 LP TOKEN FUNCTIONS ====================
+
+@external
+def transfer(to: address, amount: uint256) -> bool:
+    assert to != empty(address), "Zero recipient"
+    assert self.balanceOf[msg.sender] >= amount, "Insufficient LP balance"
+    self.balanceOf[msg.sender] -= amount
+    self.balanceOf[to] += amount
+    log Transfer(sender=msg.sender, receiver=to, value=amount)
+    return True
+
+
+@external
+def approve(spender: address, amount: uint256) -> bool:
+    assert spender != empty(address), "Zero spender"
+    self.allowance[msg.sender][spender] = amount
+    log Approval(owner=msg.sender, spender=spender, value=amount)
+    return True
+
+
+@external
+def transferFrom(src: address, dst: address, amount: uint256) -> bool:
+    assert dst != empty(address), "Zero recipient"
+    assert self.balanceOf[src] >= amount, "Insufficient LP balance"
+    assert self.allowance[src][msg.sender] >= amount, "Insufficient LP allowance"
+    self.allowance[src][msg.sender] -= amount
+    self.balanceOf[src] -= amount
+    self.balanceOf[dst] += amount
+    log Transfer(sender=src, receiver=dst, value=amount)
+    return True
+
+
+@external
+@view
+def lp_balance(account: address) -> uint256:
+    """Backwards-compatible alias for ERC-20 balanceOf."""
+    return self.balanceOf[account]
+
+
+@external
+@view
+def total_supply() -> uint256:
+    """Backwards-compatible alias for ERC-20 totalSupply."""
+    return self.totalSupply
+
+
+# ==================== AMM PRICING & LIQUIDITY ====================
 
 @external
 @view
@@ -127,32 +200,32 @@ def add_liquidity(
             assert amount0_optimal >= amount0_min, "Slippage: amount0 below minimum"
             amount0 = amount0_optimal
 
-    assert amount0 >= amount0_min and amount1 >= amount1_min, "Slippage limit exceeded"
-
-    liquidity: uint256 = 0
-    if self.total_supply == 0:
-        root_k: uint256 = isqrt(amount0 * amount1)
-        assert root_k > MINIMUM_LIQUIDITY, "Initial liquidity too low"
-        # Permanently lock MINIMUM_LIQUIDITY to prevent first-depositor share inflation
-        self.lp_balance[empty(address)] = MINIMUM_LIQUIDITY
-        self.total_supply = root_k
-        liquidity = root_k - MINIMUM_LIQUIDITY
-    else:
-        liq0: uint256 = (amount0 * self.total_supply) // r0
-        liq1: uint256 = (amount1 * self.total_supply) // r1
-        liquidity = min(liq0, liq1)
-        assert liquidity > 0, "Insufficient liquidity minted"
-        self.total_supply += liquidity
-
-    self.lp_balance[recipient] += liquidity
-    self.reserve0 = r0 + amount0
-    self.reserve1 = r1 + amount1
-
     ok0: bool = extcall IERC20(self.token0).transferFrom(msg.sender, self, amount0)
     assert ok0, "token0 transferFrom failed"
     ok1: bool = extcall IERC20(self.token1).transferFrom(msg.sender, self, amount1)
     assert ok1, "token1 transferFrom failed"
 
+    liquidity: uint256 = 0
+    if self.totalSupply == 0:
+        root_k: uint256 = isqrt(amount0 * amount1)
+        assert root_k > MINIMUM_LIQUIDITY, "Initial liquidity too low"
+        liquidity = root_k - MINIMUM_LIQUIDITY
+        # Permanently lock MINIMUM_LIQUIDITY to DEAD_ADDRESS against first-depositor inflation
+        self.balanceOf[DEAD_ADDRESS] = MINIMUM_LIQUIDITY
+        self.totalSupply = root_k
+        log Transfer(sender=empty(address), receiver=DEAD_ADDRESS, value=MINIMUM_LIQUIDITY)
+    else:
+        liq0: uint256 = (amount0 * self.totalSupply) // r0
+        liq1: uint256 = (amount1 * self.totalSupply) // r1
+        liquidity = min(liq0, liq1)
+        assert liquidity > 0, "Insufficient liquidity minted"
+        self.totalSupply += liquidity
+
+    self.balanceOf[recipient] += liquidity
+    self.reserve0 = r0 + amount0
+    self.reserve1 = r1 + amount1
+
+    log Transfer(sender=empty(address), receiver=recipient, value=liquidity)
     log LiquidityAdded(provider=msg.sender, recipient=recipient, amount0=amount0, amount1=amount1, liquidity=liquidity)
     log Sync(reserve0=self.reserve0, reserve1=self.reserve1)
     return (amount0, amount1, liquidity)
@@ -166,27 +239,32 @@ def remove_liquidity(
     amount1_min: uint256,
     recipient: address
 ) -> (uint256, uint256):
+    """Burn ERC-20 LP tokens and withdraw proportional reserves. ALWAYS open even when paused."""
     assert recipient != empty(address) and recipient != self, "Invalid recipient"
     assert liquidity > 0, "Zero liquidity"
-    assert self.lp_balance[msg.sender] >= liquidity, "Insufficient LP balance"
-    assert self.total_supply > 0, "Empty pool"
+    assert self.balanceOf[msg.sender] >= liquidity, "Insufficient LP balance"
 
-    amount0: uint256 = (liquidity * self.reserve0) // self.total_supply
-    amount1: uint256 = (liquidity * self.reserve1) // self.total_supply
+    ts: uint256 = self.totalSupply
+    assert ts > 0, "Empty pool"
+
+    r0: uint256 = self.reserve0
+    r1: uint256 = self.reserve1
+    amount0: uint256 = (liquidity * r0) // ts
+    amount1: uint256 = (liquidity * r1) // ts
     assert amount0 >= amount0_min and amount1 >= amount1_min, "Slippage: output below minimum"
-    assert amount0 > 0 and amount1 > 0, "Zero output amount"
+    assert amount0 > 0 and amount1 > 0, "Insufficient liquidity burned"
 
-    # Effects before external interactions (CEI)
-    self.lp_balance[msg.sender] -= liquidity
-    self.total_supply -= liquidity
-    self.reserve0 -= amount0
-    self.reserve1 -= amount1
+    self.balanceOf[msg.sender] -= liquidity
+    self.totalSupply = ts - liquidity
+    self.reserve0 = r0 - amount0
+    self.reserve1 = r1 - amount1
 
     ok0: bool = extcall IERC20(self.token0).transfer(recipient, amount0)
     assert ok0, "token0 transfer failed"
     ok1: bool = extcall IERC20(self.token1).transfer(recipient, amount1)
     assert ok1, "token1 transfer failed"
 
+    log Transfer(sender=msg.sender, receiver=empty(address), value=liquidity)
     log LiquidityRemoved(provider=msg.sender, recipient=recipient, amount0=amount0, amount1=amount1, liquidity=liquidity)
     log Sync(reserve0=self.reserve0, reserve1=self.reserve1)
     return (amount0, amount1)
@@ -205,35 +283,38 @@ def swap(
     assert token_in == self.token0 or token_in == self.token1, "Invalid input token"
     assert amount_in > 0, "Zero input amount"
 
-    is_token0: bool = token_in == self.token0
-    reserve_in: uint256 = self.reserve0 if is_token0 else self.reserve1
-    reserve_out: uint256 = self.reserve1 if is_token0 else self.reserve0
-    token_out: address = self.token1 if is_token0 else self.token0
+    is_t0: bool = token_in == self.token0
+    r_in: uint256 = self.reserve0 if is_t0 else self.reserve1
+    r_out: uint256 = self.reserve1 if is_t0 else self.reserve0
+    token_out: address = self.token1 if is_t0 else self.token0
 
-    amount_out: uint256 = self._quote_out(amount_in, reserve_in, reserve_out)
-    assert amount_out >= min_amount_out, "Slippage: amount_out below min_amount_out"
-    assert amount_out < reserve_out, "Insufficient output reserve"
+    amount_out: uint256 = self._quote_out(amount_in, r_in, r_out)
+    assert amount_out >= min_amount_out, "Slippage: output below min_amount_out"
+    assert amount_out > 0 and amount_out < r_out, "Insufficient output liquidity"
 
-    new_reserve_in: uint256 = reserve_in + amount_in
-    new_reserve_out: uint256 = reserve_out - amount_out
-    assert new_reserve_in * new_reserve_out >= reserve_in * reserve_out, "Invariant k violated"
+    k_before: uint256 = r_in * r_out
+    new_r_in: uint256 = r_in + amount_in
+    new_r_out: uint256 = r_out - amount_out
+    assert new_r_in * new_r_out >= k_before, "Invariant k violation"
 
-    if is_token0:
-        self.reserve0 = new_reserve_in
-        self.reserve1 = new_reserve_out
+    if is_t0:
+        self.reserve0 = new_r_in
+        self.reserve1 = new_r_out
     else:
-        self.reserve1 = new_reserve_in
-        self.reserve0 = new_reserve_out
+        self.reserve1 = new_r_in
+        self.reserve0 = new_r_out
 
     ok_in: bool = extcall IERC20(token_in).transferFrom(msg.sender, self, amount_in)
-    assert ok_in, "Input token transferFrom failed"
+    assert ok_in, "token_in transferFrom failed"
     ok_out: bool = extcall IERC20(token_out).transfer(recipient, amount_out)
-    assert ok_out, "Output token transfer failed"
+    assert ok_out, "token_out transfer failed"
 
     log Swap(sender=msg.sender, recipient=recipient, tokenIn=token_in, amountIn=amount_in, amountOut=amount_out)
     log Sync(reserve0=self.reserve0, reserve1=self.reserve1)
     return amount_out
 
+
+# ==================== GOVERNANCE & STRAY RECOVERY ====================
 
 @external
 def toggle_pause():

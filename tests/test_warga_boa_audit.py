@@ -190,15 +190,21 @@ def test_merchant_escrow_v2_timeout_dispute_2step_and_stray_recovery():
     with boa.reverts():
         escrow.lock_order(b"\x01" * 32, buyer, 100 * 10**18, sender=buyer)
 
-    # 2. Normal buyer direct delivery confirmation & replay blocked
+    # 2. Normal buyer direct delivery confirmation — OPERATOR CANNOT TOUCH UNDISPUTED ORDER!
     oid1 = b"\x11" * 32
     escrow.lock_order(oid1, merchant, 1_000 * 10**18, sender=buyer)
     with boa.reverts():
         escrow.release_escrow(oid1, sender=attacker)
+    with boa.reverts():
+        escrow.release_escrow(oid1, sender=operator)  # operator blocked on normal order!
+    with boa.reverts():
+        escrow.refund_escrow(oid1, "unauthorized op refund", sender=operator)  # operator blocked!
+    with boa.reverts():
+        escrow.resolve_dispute(oid1, False, "not disputed", sender=operator)  # not disputed!
     escrow.release_escrow(oid1, sender=buyer)  # buyer confirms directly without operator!
     assert idr.balanceOf(merchant) == 1_000 * 10**18
     with boa.reverts():
-        escrow.release_escrow(oid1, sender=operator)  # anti-replay
+        escrow.release_escrow(oid1, sender=buyer)  # anti-replay
 
     # 3. Permissionless buyer timeout self-refund (eliminates permanent fund lockup!)
     oid2 = b"\x22" * 32
@@ -210,14 +216,19 @@ def test_merchant_escrow_v2_timeout_dispute_2step_and_stray_recovery():
     escrow.claim_expired_order(oid2, sender=buyer)
     assert idr.balanceOf(buyer) == before_buyer + 2_000 * 10**18
 
-    # 4. On-chain dispute freezes expiry until operator resolves
+    # 4. On-chain dispute freezes expiry AND enforces mandatory 24h timelock before operator resolves!
     oid3 = b"\x33" * 32
     escrow.lock_order_with_timeout(oid3, merchant, 1_500 * 10**18, 3_600, sender=buyer)
     escrow.open_dispute(oid3, "Barang rusak saat pengiriman", sender=buyer)
     boa.env.time_travel(seconds=4_000)
     with boa.reverts():
         escrow.claim_expired_order(oid3, sender=buyer)  # frozen by dispute!
-    escrow.refund_escrow(oid3, "Mediasi selesai: refund penuh ke pembeli", sender=operator)
+    with boa.reverts():
+        escrow.resolve_dispute(oid3, False, "Too early before 24h timelock", sender=operator)  # 24h timelock active!
+    boa.env.time_travel(seconds=86_400)
+    before_buyer_dispute = idr.balanceOf(buyer)
+    escrow.resolve_dispute(oid3, False, "Mediasi selesai setelah 24h: refund penuh ke pembeli", sender=operator)
+    assert idr.balanceOf(buyer) == before_buyer_dispute + 1_500 * 10**18
 
     # 5. Stray token recovery: blocks settlement_token, recovers unrelated token
     stray.transfer(escrow.address, 500 * 10**18, sender=buyer)
@@ -275,6 +286,20 @@ def test_wargaswap_v3_pool_v2_emergency_pause_lp_always_exit_and_500_fuzz():
     t1.approve(pool.address, 10**30, sender=trader)
 
     _, _, lp_minted = pool.add_liquidity(1_000_000 * 10**18, 1_000_000 * 10**18, 0, 0, lp, sender=lp)
+    assert pool.symbol() == "WRG-LP"
+    assert pool.decimals() == 18
+    assert pool.balanceOf(lp) == lp_minted
+    assert pool.totalSupply() == lp_minted + 1000  # MINIMUM_LIQUIDITY locked to DEAD_ADDRESS
+
+    # Standard ERC-20 LP Token transfer & approve/transferFrom composability test
+    lp_friend = boa.env.generate_address("amm_lp_friend")
+    transfer_lp = lp_minted // 4
+    pool.transfer(lp_friend, transfer_lp, sender=lp)
+    assert pool.balanceOf(lp_friend) == transfer_lp
+    pool.approve(trader, transfer_lp, sender=lp_friend)
+    pool.transferFrom(lp_friend, lp, transfer_lp, sender=trader)
+    assert pool.balanceOf(lp) == lp_minted
+
     r0, r1 = pool.get_reserves()
     k_prev = r0 * r1
 

@@ -10,9 +10,9 @@ All 9 contracts are written in **Vyper `0.4.3`** (`# pragma version ^0.4.3`) wit
 
 | File | Description | Exact SLOC |
 | :--- | :--- | ---: |
-| `MerchantEscrow.vy` | Atomic buyer–merchant escrow with per-order **timeout expiry (`claim_expired_order`)**, **on-chain dispute freeze (`open_dispute`)**, 2-step operator handover, stray-token recovery & `@nonreentrant` CEI guards | 167 |
+| `MerchantEscrow.vy` | **Trust-Minimized** buyer–merchant escrow: ONLY buyer releases, ONLY merchant refunds, permissionless expiry reclaim (`claim_expired_order`); **operator CANNOT touch normal orders** and may ONLY call `resolve_dispute()` after on-chain `open_dispute()` + mandatory **24-hour timelock** | 213 |
 | `WrgVault.vy` | M-of-N multi-sig treasury & reserve vault with duplicate-signer prevention and native ETH/ERC-20 support | 97 |
-| `WargaSwapV3Pool.vy` | Constant-product AMM pool (`x * y = k`, 0.30% LP fee) with emergency pause (keeping `remove_liquidity` ALWAYS open), 2-step owner, stray-token guard & `MINIMUM_LIQUIDITY` lock *(filename retained for link compatibility; implements `x * y = k`, not Uniswap V3 ticks)* | 218 |
+| `WargaSwapV3Pool.vy` | Constant-product AMM pool (`x * y = k`, 0.30% LP fee) issuing a **standard transferable ERC-20 LP token (`WRG-LP`, `implements: IERC20`)**, emergency pause (keeping `remove_liquidity` ALWAYS open), 2-step owner, stray-token guard & `MINIMUM_LIQUIDITY` lock *(filename retained for link compatibility; implements `x * y = k`, not Uniswap V3 ticks)* | 278 |
 | `MerchantKYCBadgeNFT.vy` | True **ERC-721 + ERC-5192 Soulbound NFT** (`WRGBADGE`) with permanent transfer/approval reverts, `Unlocked` + `Revoked` events, 2-step ownership handover, and SHA-256 hash-only storage (zero PII) | 196 |
 | `ValidatorRegistry.vy` | Governance-managed validator registry, stake weight accounting, and slashing (blocks re-registration of jailed IDs) | 95 |
 | `WargaCoin.vy` | Utility & governance ERC-20 (`WRG`) with **100% fixed 1,000,000,000 genesis supply**; **zero post-genesis mint functions**, complete emergency pause (`transfer`/`approve`/`burn`), and 2-step governance handover | 129 |
@@ -20,7 +20,7 @@ All 9 contracts are written in **Vyper `0.4.3`** (`# pragma version ^0.4.3`) wit
 | `USDTToken.vy` | Custodial USD settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover *(native USDC/USDT preferred on Arbitrum One)* | 150 |
 | `JPYToken.vy` | Custodial JPY settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover | 150 |
 | `QuantumGuardVault.vy` | **On-Chain Shor-Resistant Two-Phase SHA-256 Commit-Reveal Vault** with `>= 2`-block anti-front-running delay and atomic one-time quantum anchor rotation | 166 |
-| **Total** | **10 Vyper 0.4.3 Contracts (Hardened v2 — 0 Warnings, 0 Dangerous Opcodes)** | **1,518 SLOC** |
+| **Total** | **10 Vyper 0.4.3 Contracts (`v2.0.0-rc1` Freeze — 0 Warnings, 0 Dangerous Opcodes)** | **1,624 SLOC** |
 
 ## Live Genesis Supply Allocation (`1,000,000,000 WRG` Fixed — 100% Minted at Genesis)
 
@@ -80,6 +80,8 @@ pytest -v -s tests/test_warga_boa_audit.py
 These contracts pass automated **Vyper `0.4.3`** compilation (`0` warnings), runtime bytecode opcode verification (`0 SELFDESTRUCT`, `0 DELEGATECALL`), and an automated **Titanoboa `0.2.8`** security & **10,000-iteration** property-based invariant fuzzing suite (`8/8 PASS`) in GitHub Actions CI.
 
 - Full sanitized internal security & infrastructure audit report (including Lynis `81/100`, Gitleaks `0` leaks, RPC stress tests, and remediation log): **[`SECURITY_AUDIT.md`](SECURITY_AUDIT.md)**
+- Formal Threat Model, Privilege Matrix & 3-Phase Decentralization Roadmap: **[`THREAT_MODEL.md`](THREAT_MODEL.md)**
+- Responsible Disclosure & Bug Bounty Policy: **[`SECURITY.md`](SECURITY.md)**
 
 These contracts **have not yet undergone an independent third-party audit**. We are applying to the **Arbitrum Security Program** to commission an independent audit prior to **Arbitrum One** mainnet launch.
 
