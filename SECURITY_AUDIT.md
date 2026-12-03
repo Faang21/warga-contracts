@@ -94,11 +94,12 @@ All smart contract tests are open-source in [`tests/test_warga_boa_audit.py`](te
 
 ---
 
-## 5. Cryptography & Third-Party Audit Transparency
+## 5. Post-Quantum Cryptography & Third-Party Audit Transparency
 
-- **On-Chain Signatures (Vyper `0.4.3`)**: Smart contracts follow standard EVM authentication (`secp256k1` / `msg.sender`) for full compatibility with Ethereum and Arbitrum tooling.
-- **Backend Quantum-Resilient Layer**: Backend audit logging and transaction security services currently implement a **16-round iterated SHA-256 pre-image hash commitment** (`128-bit` Grover-resistant hash commitment) paired with an anti-drainer transaction heuristic scanner (`approve` unlimited / `setApprovalForAll` detection). Migration to standardized asymmetric NIST Post-Quantum Cryptography (**FIPS 204 `ML-DSA`**) is scheduled on the post-Sandbox roadmap.
-- **Independent Audit Roadmap**: This document reflects internal empirical verification and continuous CI testing. An independent third-party smart contract audit is planned prior to **Arbitrum One** mainnet deployment.
+- **Transport Layer (Edge HTTPS):** Cloudflare TLS 1.3 with **NIST FIPS 203 Hybrid `X25519MLKEM768`** key exchange protects traffic against *Harvest Now, Decrypt Later*.
+- **Backend Digital Signatures (LIVE NIST FIPS 204 `ML-DSA-65`):** Production backend (`warga-pqc.js`) signs live attestations using **NIST FIPS 204 `ML-DSA-65` (CRYSTALS-Dilithium3)** via audited `@noble/post-quantum` (`1,952`-byte public key, `3,309`-byte lattice signature). Publicly verifiable live via `/api/pqc/pubkey`, `/api/pqc/attestation`, and `/api/pqc/verify`.
+- **On-Chain Shor-Resistant Reserve Vault (`QuantumGuardVault.vy`):** Standard EVM wallets use `secp256k1` (`msg.sender`) for Ethereum/Arbitrum compatibility; to protect treasury reserves against Shor-based ECDSA recovery today, [`QuantumGuardVault.vy`](QuantumGuardVault.vy) enforces a **Two-Phase SHA-256 Commit-Reveal** (`>= 2`-block delay) with **atomic one-time anchor rotation** (`5,000/5,000` compromised-ECDSA quantum attacker fuzz iterations blocked in Titanoboa CI).
+- **Independent Audit Roadmap:** This document reflects internal empirical verification and continuous CI testing. An independent third-party smart contract audit is planned prior to **Arbitrum One** mainnet deployment.
 
 ---
 

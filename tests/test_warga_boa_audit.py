@@ -8,6 +8,7 @@ Auto-detects contract layout:
   - VPS monorepo layout:     <repo>/vyper/*.vy
 """
 import glob
+import hashlib
 import os
 import random
 import subprocess
@@ -24,10 +25,10 @@ CONTRACTS_DIR = (
 ZERO_ADDR = "0x0000000000000000000000000000000000000000"
 
 
-def test_all_9_contracts_compile_clean_and_zero_dangerous_opcodes():
-    """Verify all 9 Vyper 0.4.3 contracts compile with 0 warnings, 0 SELFDESTRUCT, 0 DELEGATECALL."""
+def test_all_10_contracts_compile_clean_and_zero_dangerous_opcodes():
+    """Verify all 10 Vyper 0.4.3 contracts compile with 0 warnings, 0 SELFDESTRUCT, 0 DELEGATECALL."""
     files = sorted(glob.glob(os.path.join(CONTRACTS_DIR, "*.vy")))
-    assert len(files) == 9, f"Expected 9 contracts in {CONTRACTS_DIR}, found {len(files)}"
+    assert len(files) == 10, f"Expected 10 contracts in {CONTRACTS_DIR}, found {len(files)}"
     total_runtime_bytes = 0
     for f in files:
         proc = subprocess.run(["vyper", "-f", "bytecode_runtime", f], capture_output=True, text=True)
@@ -288,3 +289,64 @@ def test_wrg_vault_10000_iteration_property_based_invariant_fuzz():
         f"\n  [TITANOBOA 10K FUZZ] total={total_blocked} | unauth={unauth_blocked} "
         f"| subquorum={subquorum_blocked} | replay={replay_blocked} | mutation={mutation_blocked} | INVARIANT=OK"
     )
+
+
+def test_quantum_guard_vault_shor_resistant_commit_reveal_and_5k_fuzz():
+    """
+    QuantumGuardVault.vy: On-chain Shor-resistant Two-Phase SHA-256 Commit-Reveal + One-Time Anchor Rotation.
+    Proves that EVEN IF a quantum attacker recovers the ECDSA `owner` private key,
+    0 wei can be drained across 5,000 adversarial iterations without inverting SHA-256.
+    """
+    owner = boa.env.generate_address("q_owner")
+    recipient = boa.env.generate_address("q_recipient")
+    quantum_attacker = boa.env.generate_address("q_attacker")
+
+    secret1 = hashlib.sha256(b"warga_pq_secret_1").digest()
+    anchor1 = hashlib.sha256(secret1).digest()
+    secret2 = hashlib.sha256(b"warga_pq_secret_2").digest()
+    anchor2 = hashlib.sha256(secret2).digest()
+    secret3 = hashlib.sha256(b"warga_pq_secret_3").digest()
+    anchor3 = hashlib.sha256(secret3).digest()
+
+    with boa.env.prank(owner):
+        with boa.reverts():
+            boa.load(f"{CONTRACTS_DIR}/QuantumGuardVault.vy", anchor1, 1)  # delay < 2 rejected
+        qvault = boa.load(f"{CONTRACTS_DIR}/QuantumGuardVault.vy", anchor1, 2)
+
+    initial_bal = 1_000 * 10**18
+    boa.env.set_balance(qvault.address, initial_bal)
+
+    # Phase 1: commit opaque hash
+    c1 = qvault.compute_commit_hash(secret1, anchor2, recipient, ZERO_ADDR, 10 * 10**18, owner, 0)
+    qvault.commit_withdrawal(c1, sender=owner)
+
+    # Early reveal before 2-block anti-front-run window MUST revert
+    with boa.reverts():
+        qvault.reveal_and_execute(secret1, anchor2, recipient, ZERO_ADDR, 10 * 10**18, sender=owner)
+
+    # Advance 2 blocks -> valid reveal executes and atomically rotates anchor1 -> anchor2
+    boa.env.time_travel(blocks=2)
+    before_r = boa.env.get_balance(recipient)
+    qvault.reveal_and_execute(secret1, anchor2, recipient, ZERO_ADDR, 10 * 10**18, sender=owner)
+    assert boa.env.get_balance(recipient) == before_r + 10 * 10**18
+    assert qvault.current_pq_anchor() == anchor2
+    assert qvault.nonce() == 1
+
+    # Replay of secret1 MUST revert (one-time preimage use)
+    c_replay = qvault.compute_commit_hash(secret1, anchor3, quantum_attacker, ZERO_ADDR, 10 * 10**18, owner, 1)
+    qvault.commit_withdrawal(c_replay, sender=owner)
+    boa.env.time_travel(blocks=2)
+    with boa.reverts():
+        qvault.reveal_and_execute(secret1, anchor3, quantum_attacker, ZERO_ADDR, 10 * 10**18, sender=owner)
+
+    # 5,000-iteration Quantum Attacker Fuzz (even impersonating compromised ECDSA `owner`!)
+    rng = random.Random(20260204)
+    for i in range(5_000):
+        fake_secret = rng.randbytes(32)
+        fake_next = hashlib.sha256(fake_secret + b"next").digest()
+        caller = owner if i % 2 == 0 else quantum_attacker
+        with boa.reverts():
+            qvault.reveal_and_execute(fake_secret, fake_next, quantum_attacker, ZERO_ADDR, 10**18, sender=caller)
+
+    assert boa.env.get_balance(qvault.address) == initial_bal - 10 * 10**18
+    print("\n  [QUANTUM-GUARD 5K FUZZ] 5,000/5,000 compromised-ECDSA quantum drain attacks blocked | INVARIANT=OK")

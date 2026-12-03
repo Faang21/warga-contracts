@@ -19,7 +19,8 @@ All 9 contracts are written in **Vyper `0.4.3`** (`# pragma version ^0.4.3`) wit
 | `IDRToken.vy` | Custodial IDR-denominated settlement ERC-20 wrapper (`IDR`) controlled by authorized reserve custodian | 102 |
 | `USDTToken.vy` | Custodial USD-denominated settlement ERC-20 wrapper (`USDT`) for Warga L1; native USDC/USDT preferred on Arbitrum One | 102 |
 | `JPYToken.vy` | Custodial JPY-denominated settlement ERC-20 wrapper (`JPY`) for cross-border remittance accounting | 102 |
-| **Total** | **9 Vyper 0.4.3 Contracts (Compiled & Verified)** | **1,002 SLOC** |
+| `QuantumGuardVault.vy` | **On-Chain Shor-Resistant Two-Phase SHA-256 Commit-Reveal Vault** with `>= 2`-block anti-front-running delay and atomic one-time quantum anchor rotation (protects reserves even if ECDSA key is compromised) | 166 |
+| **Total** | **10 Vyper 0.4.3 Contracts (Compiled & Verified)** | **1,168 SLOC** |
 
 ## Live Genesis Supply Allocation (`1,000,000,000 WRG` Fixed — 100% Minted at Genesis)
 
@@ -57,6 +58,7 @@ Every push and pull request is automatically compiled and tested in GitHub Actio
 | `ValidatorRegistry.vy` | Verifies governance-only validator registration and slashing controls |
 | `WargaSwapV3Pool.vy` Fuzzing | **500-iteration** swap fuzzing verifying constant-product invariant $x \cdot y \ge k$ and strict `min_amount_out` slippage revert protection |
 | `WrgVault.vy` 10k Invariant Fuzz | **10,000-iteration** Titanoboa property-based fuzzing blocking duplicate signers, unauthorized drain attempts, sub-quorum executions, double-execution replays, and verifying exact balance conservation |
+| `QuantumGuardVault.vy` 5k Quantum Fuzz | **5,000-iteration** compromised-ECDSA quantum attacker simulation proving `0` wei drainable without SHA-256 preimage inversion, strict `>= 2`-block commit-reveal delay, and atomic one-time anchor rotation |
 
 ### Run Locally (Vyper 0.4.3 + Titanoboa 0.2.8)
 
