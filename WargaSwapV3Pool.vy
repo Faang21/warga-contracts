@@ -1,13 +1,17 @@
 # pragma version ^0.4.3
 """
 @title WargaSwap Constant-Product AMM Pool with Standard ERC-20 LP Token (WRG-LP)
+@author PT UMKM RUMAHAN DIGITAL — Warga Network Layer-1
 @license MIT
 @notice Constant-product Automated Market Maker (x * y = k, 0.30% LP fee) issuing standard
-        transferable ERC-20 LP tokens (implements IERC20), with slippage protection,
+        transferable ERC-20 LP tokens (implements IERC20), with slippage protection on all
+        deposit/withdraw/swap paths, explicit runtime fee-on-transfer token rejection,
         MINIMUM_LIQUIDITY first-depositor inflation lock, emergency pause (keeping
         remove_liquidity ALWAYS open), 2-step ownership, and stray-token recovery.
 @dev File retained as WargaSwapV3Pool.vy for backwards link compatibility; implements a
      battle-tested Uniswap-V2 style constant-product x * y = k invariant (not Uniswap V3 ticks).
+     Fee formula: amount_out = (amount_in * 9970 * reserve_out) // (reserve_in * 10000 + amount_in * 9970).
+     Explicitly rejects fee-on-transfer or rebasing tokens via strict balance delta assertions.
 """
 
 from ethereum.ercs import IERC20
@@ -60,7 +64,7 @@ event OwnerTransferred:
     previousOwner: indexed(address)
     newOwner: indexed(address)
 
-FEE_BPS: public(constant(uint256)) = 30        # 0.30% LP swap fee
+FEE_BPS: public(constant(uint256)) = 30        # 0.30% LP swap fee retained in pool reserves
 BPS_DENOM: public(constant(uint256)) = 10_000
 MINIMUM_LIQUIDITY: public(constant(uint256)) = 1000
 DEAD_ADDRESS: public(constant(address)) = 0x000000000000000000000000000000000000dEaD
@@ -86,6 +90,11 @@ paused: public(bool)
 
 @deploy
 def __init__(_token0: address, _token1: address):
+    """
+    @notice Initialize a two-token constant-product AMM pool with ERC-20 WRG-LP shares.
+    @param _token0 Standard ERC-20 token0 address (non-fee-on-transfer).
+    @param _token1 Standard ERC-20 token1 address (non-fee-on-transfer, distinct from _token0).
+    """
     assert _token0 != empty(address) and _token1 != empty(address), "Zero token address"
     assert _token0 != _token1, "Identical token addresses"
     self.name = "WargaSwap LP Token"
@@ -101,6 +110,12 @@ def __init__(_token0: address, _token1: address):
 
 @external
 def transfer(to: address, amount: uint256) -> bool:
+    """
+    @notice Transfer WRG-LP shares to another address.
+    @param to Non-zero recipient address.
+    @param amount Amount of WRG-LP shares to transfer.
+    @return bool True on success.
+    """
     assert to != empty(address), "Zero recipient"
     assert self.balanceOf[msg.sender] >= amount, "Insufficient LP balance"
     self.balanceOf[msg.sender] -= amount
@@ -111,6 +126,12 @@ def transfer(to: address, amount: uint256) -> bool:
 
 @external
 def approve(spender: address, amount: uint256) -> bool:
+    """
+    @notice Approve spender to transfer WRG-LP shares on behalf of msg.sender.
+    @param spender Non-zero spender address.
+    @param amount Allowance amount.
+    @return bool True on success.
+    """
     assert spender != empty(address), "Zero spender"
     self.allowance[msg.sender][spender] = amount
     log Approval(owner=msg.sender, spender=spender, value=amount)
@@ -119,6 +140,13 @@ def approve(spender: address, amount: uint256) -> bool:
 
 @external
 def transferFrom(src: address, dst: address, amount: uint256) -> bool:
+    """
+    @notice Transfer WRG-LP shares from src to dst using allowance.
+    @param src Source LP holder address.
+    @param dst Non-zero destination address.
+    @param amount Amount of WRG-LP shares to transfer.
+    @return bool True on success.
+    """
     assert dst != empty(address), "Zero recipient"
     assert self.balanceOf[src] >= amount, "Insufficient LP balance"
     assert self.allowance[src][msg.sender] >= amount, "Insufficient LP allowance"
@@ -132,14 +160,21 @@ def transferFrom(src: address, dst: address, amount: uint256) -> bool:
 @external
 @view
 def lp_balance(account: address) -> uint256:
-    """Backwards-compatible alias for ERC-20 balanceOf."""
+    """
+    @notice Backwards-compatible alias for ERC-20 balanceOf.
+    @param account Holder address.
+    @return uint256 WRG-LP token balance.
+    """
     return self.balanceOf[account]
 
 
 @external
 @view
 def total_supply() -> uint256:
-    """Backwards-compatible alias for ERC-20 totalSupply."""
+    """
+    @notice Backwards-compatible alias for ERC-20 totalSupply.
+    @return uint256 Total WRG-LP supply including locked MINIMUM_LIQUIDITY.
+    """
     return self.totalSupply
 
 
@@ -148,12 +183,20 @@ def total_supply() -> uint256:
 @external
 @view
 def get_reserves() -> (uint256, uint256):
+    """
+    @notice Return current tracked reserves (reserve0, reserve1).
+    @return Tuple of (reserve0, reserve1).
+    """
     return (self.reserve0, self.reserve1)
 
 
 @internal
 @pure
 def _quote_out(amount_in: uint256, reserve_in: uint256, reserve_out: uint256) -> uint256:
+    """
+    @dev Constant-product pricing with 0.30% fee (FEE_BPS = 30, BPS_DENOM = 10000):
+         out = floor((amount_in * 9970 * reserve_out) / (reserve_in * 10000 + amount_in * 9970)).
+    """
     assert amount_in > 0, "Zero input amount"
     assert reserve_in > 0 and reserve_out > 0, "Insufficient pool liquidity"
     amount_in_with_fee: uint256 = amount_in * (BPS_DENOM - FEE_BPS)
@@ -165,6 +208,12 @@ def _quote_out(amount_in: uint256, reserve_in: uint256, reserve_out: uint256) ->
 @external
 @view
 def get_amount_out(token_in: address, amount_in: uint256) -> uint256:
+    """
+    @notice Quote exact output amount for a swap of amount_in of token_in (net of 0.30% fee).
+    @param token_in Either token0 or token1.
+    @param amount_in Positive input amount.
+    @return uint256 Quoted output amount in the opposite token.
+    """
     assert token_in == self.token0 or token_in == self.token1, "Invalid input token"
     if token_in == self.token0:
         return self._quote_out(amount_in, self.reserve0, self.reserve1)
@@ -180,6 +229,17 @@ def add_liquidity(
     amount1_min: uint256,
     recipient: address
 ) -> (uint256, uint256, uint256):
+    """
+    @notice Deposit token0 and token1 proportionally and mint standard ERC-20 WRG-LP tokens.
+    @dev Reverts when paused, on slippage violation, or if either token deducts fee-on-transfer.
+         First deposit locks MINIMUM_LIQUIDITY (1000 wei) to DEAD_ADDRESS against inflation attacks.
+    @param amount0_desired Maximum token0 to deposit.
+    @param amount1_desired Maximum token1 to deposit.
+    @param amount0_min Minimum acceptable actual token0 deposited (slippage guard).
+    @param amount1_min Minimum acceptable actual token1 deposited (slippage guard).
+    @param recipient Address receiving newly minted WRG-LP shares.
+    @return Tuple of (actual_amount0, actual_amount1, liquidity_minted).
+    """
     assert not self.paused, "Pool paused"
     assert recipient != empty(address) and recipient != self, "Invalid recipient"
     assert amount0_desired > 0 and amount1_desired > 0, "Zero deposit amount"
@@ -200,10 +260,18 @@ def add_liquidity(
             assert amount0_optimal >= amount0_min, "Slippage: amount0 below minimum"
             amount0 = amount0_optimal
 
+    # Explicit runtime Fee-on-Transfer guard: verify exact balance delta received
+    bal0_before: uint256 = staticcall IERC20(self.token0).balanceOf(self)
     ok0: bool = extcall IERC20(self.token0).transferFrom(msg.sender, self, amount0)
     assert ok0, "token0 transferFrom failed"
+    bal0_after: uint256 = staticcall IERC20(self.token0).balanceOf(self)
+    assert bal0_after >= bal0_before and bal0_after - bal0_before == amount0, "Fee-on-transfer token unsupported"
+
+    bal1_before: uint256 = staticcall IERC20(self.token1).balanceOf(self)
     ok1: bool = extcall IERC20(self.token1).transferFrom(msg.sender, self, amount1)
     assert ok1, "token1 transferFrom failed"
+    bal1_after: uint256 = staticcall IERC20(self.token1).balanceOf(self)
+    assert bal1_after >= bal1_before and bal1_after - bal1_before == amount1, "Fee-on-transfer token unsupported"
 
     liquidity: uint256 = 0
     if self.totalSupply == 0:
@@ -239,7 +307,15 @@ def remove_liquidity(
     amount1_min: uint256,
     recipient: address
 ) -> (uint256, uint256):
-    """Burn ERC-20 LP tokens and withdraw proportional reserves. ALWAYS open even when paused."""
+    """
+    @notice Burn ERC-20 WRG-LP tokens and withdraw proportional reserves.
+    @dev Intentionally ALWAYS open even when pool is paused so LPs can never be trapped.
+    @param liquidity Amount of WRG-LP tokens to burn.
+    @param amount0_min Minimum token0 out (slippage protection).
+    @param amount1_min Minimum token1 out (slippage protection).
+    @param recipient Non-zero address receiving withdrawn reserves.
+    @return Tuple of (amount0_out, amount1_out).
+    """
     assert recipient != empty(address) and recipient != self, "Invalid recipient"
     assert liquidity > 0, "Zero liquidity"
     assert self.balanceOf[msg.sender] >= liquidity, "Insufficient LP balance"
@@ -278,6 +354,16 @@ def swap(
     min_amount_out: uint256,
     recipient: address
 ) -> uint256:
+    """
+    @notice Swap exact amount_in of token_in for at least min_amount_out of the paired token.
+    @dev Enforces 0.30% fee, constant-product invariant k_after >= k_before, slippage guard,
+         and strict balance-delta verification rejecting fee-on-transfer tokens.
+    @param token_in Address of input token (must be token0 or token1).
+    @param amount_in Exact input token amount pulled from msg.sender.
+    @param min_amount_out Minimum acceptable output amount (slippage protection).
+    @param recipient Non-zero destination address receiving output tokens.
+    @return uint256 Actual output token amount transferred to recipient.
+    """
     assert not self.paused, "Pool paused"
     assert recipient != empty(address) and recipient != self, "Invalid recipient"
     assert token_in == self.token0 or token_in == self.token1, "Invalid input token"
@@ -304,8 +390,13 @@ def swap(
         self.reserve1 = new_r_in
         self.reserve0 = new_r_out
 
+    # Explicit runtime Fee-on-Transfer guard: verify exact balance delta received
+    bal_in_before: uint256 = staticcall IERC20(token_in).balanceOf(self)
     ok_in: bool = extcall IERC20(token_in).transferFrom(msg.sender, self, amount_in)
     assert ok_in, "token_in transferFrom failed"
+    bal_in_after: uint256 = staticcall IERC20(token_in).balanceOf(self)
+    assert bal_in_after >= bal_in_before and bal_in_after - bal_in_before == amount_in, "Fee-on-transfer token unsupported"
+
     ok_out: bool = extcall IERC20(token_out).transfer(recipient, amount_out)
     assert ok_out, "token_out transfer failed"
 
@@ -318,7 +409,10 @@ def swap(
 
 @external
 def toggle_pause():
-    """Emergency circuit breaker halting swaps/deposits; remove_liquidity ALWAYS stays open."""
+    """
+    @notice Emergency circuit breaker halting swaps and deposits; remove_liquidity ALWAYS stays open.
+    @dev Restricted to owner (recommended 3-of-5 Safe Multisig).
+    """
     assert msg.sender == self.owner, "Only owner"
     self.paused = not self.paused
     log PoolPauseToggled(paused=self.paused)
@@ -326,6 +420,10 @@ def toggle_pause():
 
 @external
 def propose_owner(new_owner: address):
+    """
+    @notice Step 1 of 2-step ownership transfer.
+    @param new_owner Candidate Safe Multisig or governance address.
+    """
     assert msg.sender == self.owner, "Only owner"
     assert new_owner != empty(address), "Zero address"
     self.pending_owner = new_owner
@@ -334,6 +432,7 @@ def propose_owner(new_owner: address):
 
 @external
 def accept_owner():
+    """@notice Step 2 of 2-step ownership transfer; must be called by pending_owner."""
     assert msg.sender == self.pending_owner, "Only pending owner"
     old_owner: address = self.owner
     self.owner = msg.sender
@@ -344,7 +443,13 @@ def accept_owner():
 @external
 @nonreentrant
 def recover_stray_token(token: address, to: address, amount: uint256):
-    """Recover unrelated tokens sent accidentally; strictly forbids touching pool reserves."""
+    """
+    @notice Recover unrelated ERC-20 tokens sent accidentally to the pool.
+    @dev Strictly forbids touching token0 or token1 pool reserves.
+    @param token Unrelated ERC-20 token address (must not be token0 or token1).
+    @param to Non-zero recovery destination address.
+    @param amount Amount of stray token to recover.
+    """
     assert msg.sender == self.owner, "Only owner"
     assert token != self.token0 and token != self.token1, "Cannot recover pool reserve token"
     assert token != empty(address) and to != empty(address), "Zero address"

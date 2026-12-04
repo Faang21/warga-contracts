@@ -327,6 +327,9 @@ def test_wargaswap_v3_pool_v2_emergency_pause_lp_always_exit_and_500_fuzz():
         pool.swap(t0.address, 10 * 10**18, 0, trader, sender=trader)
     with boa.reverts():
         pool.add_liquidity(100 * 10**18, 100 * 10**18, 0, 0, lp, sender=lp)
+    # Extreme slippage guard on remove_liquidity MUST revert
+    with boa.reverts():
+        pool.remove_liquidity(lp_minted // 2, 10**30, 0, lp, sender=lp)
     out0, out1 = pool.remove_liquidity(lp_minted // 2, 0, 0, lp, sender=lp)
     assert out0 > 0 and out1 > 0
 
@@ -335,6 +338,55 @@ def test_wargaswap_v3_pool_v2_emergency_pause_lp_always_exit_and_500_fuzz():
     with boa.reverts():
         pool.recover_stray_token(t0.address, owner, 1, sender=owner)
     pool.recover_stray_token(stray.address, lp, 100 * 10**18, sender=owner)
+
+    # 2-step ownership transfer on WargaSwapV3Pool
+    new_owner = boa.env.generate_address("amm_new_owner")
+    pool.propose_owner(new_owner, sender=owner)
+    with boa.reverts():
+        pool.accept_owner(sender=trader)
+    pool.accept_owner(sender=new_owner)
+    assert pool.owner() == new_owner
+
+    # Tiny initial liquidity (<= MINIMUM_LIQUIDITY) and Fee-on-Transfer token MUST revert!
+    with boa.env.prank(owner):
+        tiny_pool = boa.load(f"{CONTRACTS_DIR}/WargaSwapV3Pool.vy", t0.address, t1.address)
+    t0.approve(tiny_pool.address, 10**30, sender=lp)
+    t1.approve(tiny_pool.address, 10**30, sender=lp)
+    with boa.reverts():
+        tiny_pool.add_liquidity(500, 500, 0, 0, lp, sender=lp)  # sqrt(250000)=500 <= 1000
+
+    fot_src = """
+# pragma version ^0.4.3
+balanceOf: public(HashMap[address, uint256])
+allowance: public(HashMap[address, HashMap[address, uint256]])
+@deploy
+def __init__(holder: address):
+    self.balanceOf[holder] = 1_000_000 * 10**18
+@external
+def approve(spender: address, amount: uint256) -> bool:
+    self.allowance[msg.sender][spender] = amount
+    return True
+@external
+def transfer(to: address, amount: uint256) -> bool:
+    fee: uint256 = amount // 100
+    self.balanceOf[msg.sender] -= amount
+    self.balanceOf[to] += (amount - fee)
+    return True
+@external
+def transferFrom(src: address, dst: address, amount: uint256) -> bool:
+    fee: uint256 = amount // 100
+    self.allowance[src][msg.sender] -= amount
+    self.balanceOf[src] -= amount
+    self.balanceOf[dst] += (amount - fee)
+    return True
+"""
+    with boa.env.prank(owner):
+        fot_token = boa.loads(fot_src, lp)
+        fot_pool = boa.load(f"{CONTRACTS_DIR}/WargaSwapV3Pool.vy", fot_token.address, t1.address)
+    fot_token.approve(fot_pool.address, 10**30, sender=lp)
+    t1.approve(fot_pool.address, 10**30, sender=lp)
+    with boa.reverts():
+        fot_pool.add_liquidity(10_000 * 10**18, 10_000 * 10**18, 0, 0, lp, sender=lp)
 
 
 def test_wrg_vault_10000_iteration_property_based_invariant_fuzz():
@@ -444,13 +496,46 @@ def test_quantum_guard_vault_shor_resistant_commit_reveal_and_5k_fuzz():
     with boa.reverts():
         qvault.reveal_and_execute(secret1, anchor3, quantum_attacker, ZERO_ADDR, 10 * 10**18, sender=owner)
 
+    # Anti-frontrun two-phase commit-reveal for rotate_anchor() (v2.0.0-rc2)
+    attacker_anchor = hashlib.sha256(b"attacker_hijack_anchor").digest()
+    # Direct uncommited rotate_anchor (mempool front-run attempt) MUST revert!
+    with boa.reverts():
+        qvault.rotate_anchor(secret2, attacker_anchor, sender=quantum_attacker)
+    with boa.reverts():
+        qvault.rotate_anchor(secret2, anchor3, sender=owner)
+
+    # Proper 2-phase commit -> >=2 block delay -> reveal rotate_anchor succeeds
+    rot_commit = qvault.compute_rotate_commit_hash(secret2, anchor3, owner, 1)
+    qvault.commit_withdrawal(rot_commit, sender=owner)
+    with boa.reverts():
+        qvault.rotate_anchor(secret2, anchor3, sender=owner)  # too early
+    boa.env.time_travel(blocks=2)
+    # Front-runner stealing secret2 in mempool still CANNOT substitute attacker_anchor!
+    with boa.reverts():
+        qvault.rotate_anchor(secret2, attacker_anchor, sender=quantum_attacker)
+    qvault.rotate_anchor(secret2, anchor3, sender=owner)
+    assert qvault.current_pq_anchor() == anchor3
+    assert qvault.nonce() == 2
+
+    # 2-step ownership transfer & pause circuit breaker on QuantumGuardVault
+    new_q_owner = boa.env.generate_address("q_new_owner")
+    qvault.propose_owner(new_q_owner, sender=owner)
+    with boa.reverts():
+        qvault.accept_owner(sender=quantum_attacker)
+    qvault.accept_owner(sender=new_q_owner)
+    assert qvault.owner() == new_q_owner
+    qvault.toggle_pause(sender=new_q_owner)
+    with boa.reverts():
+        qvault.commit_withdrawal(hashlib.sha256(b"paused_commit").digest(), sender=new_q_owner)
+    qvault.toggle_pause(sender=new_q_owner)
+
     rng = random.Random(20260204)
     for i in range(5_000):
         fake_secret = rng.randbytes(32)
         fake_next = hashlib.sha256(fake_secret + b"next").digest()
-        caller = owner if i % 2 == 0 else quantum_attacker
+        caller = new_q_owner if i % 2 == 0 else quantum_attacker
         with boa.reverts():
             qvault.reveal_and_execute(fake_secret, fake_next, quantum_attacker, ZERO_ADDR, 10**18, sender=caller)
 
     assert boa.env.get_balance(qvault.address) == initial_bal - 10 * 10**18
-    print("\n  [QUANTUM-GUARD 5K FUZZ] 5,000/5,000 compromised-ECDSA quantum drain attacks blocked | INVARIANT=OK")
+    print("\n  [QUANTUM-GUARD 5K FUZZ] 5,000/5,000 compromised-ECDSA + rotate frontrun attacks blocked | INVARIANT=OK")
