@@ -52,6 +52,23 @@ event DisputeResolvedByOperator:
     released_to_merchant: bool
     resolution_note: String[128]
 
+event DisputeSplitResolved:
+    order_id: indexed(bytes32)
+    operator: indexed(address)
+    merchant_amount: uint256
+    buyer_amount: uint256
+    resolution_note: String[128]
+
+event DisputeEvidenceSubmitted:
+    order_id: indexed(bytes32)
+    submitted_by: indexed(address)
+    evidence_hash: bytes32
+
+event AbandonedDisputeClaimed:
+    order_id: indexed(bytes32)
+    buyer: indexed(address)
+    amount: uint256
+
 event OperatorProposed:
     current_operator: indexed(address)
     pending_operator: indexed(address)
@@ -70,12 +87,15 @@ struct Order:
     is_settled: bool
     is_disputed: bool
 
-MIN_TIMEOUT: public(constant(uint256)) = 3_600         # 1 hour
-DEFAULT_TIMEOUT: public(constant(uint256)) = 604_800   # 7 days
-MAX_TIMEOUT: public(constant(uint256)) = 7_776_000     # 90 days
-DISPUTE_TIMELOCK: public(constant(uint256)) = 86_400   # 24 hours mandatory timelock
+MIN_TIMEOUT: public(constant(uint256)) = 3_600               # 1 hour
+DEFAULT_TIMEOUT: public(constant(uint256)) = 604_800         # 7 days
+MAX_TIMEOUT: public(constant(uint256)) = 7_776_000           # 90 days
+DISPUTE_TIMELOCK: public(constant(uint256)) = 86_400         # 24 hours mandatory timelock
+DISPUTE_MAX_DURATION: public(constant(uint256)) = 1_209_600  # 14 days operator failsafe timeout
 
 orders: public(HashMap[bytes32, Order])
+buyer_evidence: public(HashMap[bytes32, bytes32])
+merchant_evidence: public(HashMap[bytes32, bytes32])
 settlement_token: public(address)
 operator: public(address)
 pending_operator: public(address)
@@ -233,6 +253,79 @@ def resolve_dispute(order_id: bytes32, release_to_merchant: bool, resolution_not
         released_to_merchant=release_to_merchant,
         resolution_note=resolution_note
     )
+    return True
+
+
+@external
+def submit_dispute_evidence(order_id: bytes32, evidence_hash: bytes32) -> bool:
+    """Buyer or merchant anchors immutable SHA-256 / IPFS evidence hash on-chain during a dispute."""
+    order: Order = self.orders[order_id]
+    assert order.is_active and not order.is_settled, "Order not active"
+    assert order.is_disputed, "Order is not disputed"
+    assert evidence_hash != empty(bytes32), "Empty evidence hash"
+    assert msg.sender == order.buyer or msg.sender == order.merchant, "Only buyer or merchant"
+
+    if msg.sender == order.buyer:
+        self.buyer_evidence[order_id] = evidence_hash
+    else:
+        self.merchant_evidence[order_id] = evidence_hash
+
+    log DisputeEvidenceSubmitted(order_id=order_id, submitted_by=msg.sender, evidence_hash=evidence_hash)
+    return True
+
+
+@external
+@nonreentrant
+def resolve_dispute_split(order_id: bytes32, merchant_amount: uint256, resolution_note: String[128]) -> bool:
+    """
+    Multisig dispute arbitrator resolves partial-delivery disputes by splitting escrowed funds
+    between merchant and buyer after the mandatory 24-hour dispute timelock.
+    """
+    order: Order = self.orders[order_id]
+    assert msg.sender == self.operator, "Only dispute operator"
+    assert order.is_active and not order.is_settled, "Order not active"
+    assert order.is_disputed, "Order is not disputed"
+    assert block.timestamp >= order.disputed_at + DISPUTE_TIMELOCK, "Dispute timelock active"
+    assert merchant_amount <= order.amount, "Split exceeds order amount"
+    assert len(resolution_note) > 0, "Empty resolution note"
+
+    buyer_amount: uint256 = order.amount - merchant_amount
+    self.orders[order_id].is_active = False
+    self.orders[order_id].is_settled = True
+
+    if merchant_amount > 0:
+        assert extcall IERC20(self.settlement_token).transfer(order.merchant, merchant_amount), "Merchant split failed"
+    if buyer_amount > 0:
+        assert extcall IERC20(self.settlement_token).transfer(order.buyer, buyer_amount), "Buyer split failed"
+
+    log DisputeSplitResolved(
+        order_id=order_id,
+        operator=msg.sender,
+        merchant_amount=merchant_amount,
+        buyer_amount=buyer_amount,
+        resolution_note=resolution_note,
+    )
+    return True
+
+
+@external
+@nonreentrant
+def claim_abandoned_dispute(order_id: bytes32) -> bool:
+    """
+    Permissionless anti-hang failsafe: if operator fails to resolve a dispute within 14 days,
+    buyer can reclaim 100% of escrowed funds so money can NEVER be trapped permanently.
+    """
+    order: Order = self.orders[order_id]
+    assert order.is_active and not order.is_settled, "Order not active"
+    assert order.is_disputed, "Order is not disputed"
+    assert msg.sender == order.buyer, "Only buyer can claim abandoned dispute"
+    assert block.timestamp >= order.disputed_at + DISPUTE_MAX_DURATION, "Dispute timeout not reached"
+
+    self.orders[order_id].is_active = False
+    self.orders[order_id].is_settled = True
+
+    assert extcall IERC20(self.settlement_token).transfer(order.buyer, order.amount), "Abandoned dispute refund failed"
+    log AbandonedDisputeClaimed(order_id=order_id, buyer=order.buyer, amount=order.amount)
     return True
 
 

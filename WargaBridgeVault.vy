@@ -1,21 +1,35 @@
 # pragma version ^0.4.3
 """
-@title Warga Network Autonomous Cross-Chain 1:1 Bridge Lock & Release Vault
+@title Warga Network Autonomous Cross-Chain 1:1 Bridge Vault v2.2 (M-of-N Multi-Relayer + Optimistic Challenge Veto)
 @license MIT
 @notice Deployable on Arbitrum One, BNB Smart Chain, Polygon PoS, Base, Ethereum, and Warga Network L1 (882026).
-        Locks canonical tokens (USDC, USDT, WRG, etc.) on the source chain and autonomously releases exact 1:1
-        equivalent liquidity on the destination chain with replay immunity, daily circuit breakers, and post-quantum
-        NIST FIPS 204 ML-DSA-65 attestation hash anchoring.
-@dev Pure EVM bytecode (zero private key on vault). Non-reentrant, fee-on-transfer protected, 2-step governance,
-     and supports permanent governance renunciation (`renounce_governance`).
+        Locks canonical tokens (USDC, USDT, WRG) on source chain and autonomously releases exact 1:1 equivalent
+        liquidity on destination chain with:
+        - True on-chain M-of-N Multi-Relayer Quorum (eliminating single-relayer SPOF)
+        - Optimistic Challenge Window + Guardian Veto for large releases (`amount >= large_release_threshold`)
+        - Permanent anti-replay (`processed_deposits`), 24h daily outflow circuit breaker, Fee-on-Transfer guard
+        - NIST FIPS 204 ML-DSA-65 attestation hash anchoring, 2-step governance & `renounce_governance()`
+@dev Pure EVM bytecode (zero private key on vault). Non-reentrant CEI throughout.
 """
 
 from ethereum.ercs import IERC20
+
+struct PendingRelease:
+    token: address
+    recipient: address
+    amount: uint256
+    source_chain_id: uint256
+    pqc_attestation_hash: bytes32
+    attestations: uint256
+    quorum_reached_at: uint256
+    executed: bool
+    vetoed: bool
 
 event BridgeTokenConfigured:
     token: indexed(address)
     enabled: bool
     daily_release_limit: uint256
+    large_release_threshold: uint256
 
 event BridgeLocked:
     deposit_id: indexed(bytes32)
@@ -26,6 +40,21 @@ event BridgeLocked:
     source_chain_id: uint256
     target_chain_id: uint256
     nonce: uint256
+
+event ReleaseAttested:
+    deposit_id: indexed(bytes32)
+    relayer: indexed(address)
+    attestations: uint256
+    quorum_required: uint256
+
+event ReleaseQueuedForChallenge:
+    deposit_id: indexed(bytes32)
+    unlock_at: uint256
+
+event ReleaseVetoed:
+    deposit_id: indexed(bytes32)
+    guardian: indexed(address)
+    reason: String[128]
 
 event BridgeReleased:
     deposit_id: indexed(bytes32)
@@ -41,10 +70,6 @@ event LiquiditySeeded:
     token: indexed(address)
     amount: uint256
 
-event RelayerUpdated:
-    previous_relayer: indexed(address)
-    new_relayer: indexed(address)
-
 event GovernanceProposed:
     current_gov: indexed(address)
     pending_gov: indexed(address)
@@ -56,47 +81,86 @@ event GovernanceUpdated:
 event GovernanceRenounced:
     final_governance: indexed(address)
 
-BRIDGE_FEE_BPS: public(constant(uint256)) = 10   # 0.10% bridge relay fee (1:1 minus 0.10% fee)
+BRIDGE_FEE_BPS: public(constant(uint256)) = 10      # 0.10% bridge relay fee
 BPS_DENOM: public(constant(uint256)) = 10000
+MAX_CHALLENGE_PERIOD: public(constant(uint256)) = 86_400  # Max 24h optimistic window
 
 governance: public(address)
 pending_governance: public(address)
-relayer_quorum: public(address)
+guardian: public(address)
 fee_treasury: public(address)
 paused: public(bool)
+
+# M-of-N On-Chain Multi-Relayer Quorum (NO single relayer SPOF)
+is_relayer: public(HashMap[address, bool])
+relayers: public(DynArray[address, 16])
+relayer_threshold: public(uint256)
+challenge_period: public(uint256)
 
 deposit_nonce: public(uint256)
 token_enabled: public(HashMap[address, bool])
 token_locked_balance: public(HashMap[address, uint256])
 daily_release_limit: public(HashMap[address, uint256])
+large_release_threshold: public(HashMap[address, uint256])
 daily_released: public(HashMap[address, uint256])
 daily_window_start: public(HashMap[address, uint256])
 
-# Permanent anti-replay registry for cross-chain deposit IDs
+# Permanent anti-replay + optimistic release registry
 processed_deposits: public(HashMap[bytes32, bool])
 release_pqc_anchor: public(HashMap[bytes32, bytes32])
+pending_releases: public(HashMap[bytes32, PendingRelease])
+release_attested: public(HashMap[bytes32, HashMap[address, bool]])
 
 
 @deploy
-def __init__(_governance: address, _relayer_quorum: address, _fee_treasury: address):
+def __init__(
+    _governance: address,
+    _guardian: address,
+    _fee_treasury: address,
+    _relayers: DynArray[address, 16],
+    _relayer_threshold: uint256,
+    _challenge_period: uint256,
+):
     assert _governance != empty(address), "Zero governance"
-    assert _relayer_quorum != empty(address), "Zero relayer quorum"
+    assert _guardian != empty(address), "Zero guardian"
     assert _fee_treasury != empty(address), "Zero treasury"
+    assert len(_relayers) >= _relayer_threshold and _relayer_threshold > 0, "Invalid relayer threshold"
+    assert _challenge_period <= MAX_CHALLENGE_PERIOD, "Challenge period too long"
+
     self.governance = _governance
-    self.relayer_quorum = _relayer_quorum
+    self.guardian = _guardian
     self.fee_treasury = _fee_treasury
+    self.relayer_threshold = _relayer_threshold
+    self.challenge_period = _challenge_period
     self.paused = False
+
+    for r: address in _relayers:
+        assert r != empty(address), "Zero relayer"
+        assert not self.is_relayer[r], "Duplicate relayer"
+        self.is_relayer[r] = True
+        self.relayers.append(r)
 
 
 @external
-def configure_bridge_token(_token: address, _enabled: bool, _daily_release_limit: uint256):
+def configure_bridge_token(
+    _token: address,
+    _enabled: bool,
+    _daily_release_limit: uint256,
+    _large_release_threshold: uint256,
+):
     assert msg.sender == self.governance, "Only governance"
     assert _token != empty(address), "Zero token"
     self.token_enabled[_token] = _enabled
     self.daily_release_limit[_token] = _daily_release_limit
+    self.large_release_threshold[_token] = _large_release_threshold
     if self.daily_window_start[_token] == 0:
         self.daily_window_start[_token] = block.timestamp
-    log BridgeTokenConfigured(token=_token, enabled=_enabled, daily_release_limit=_daily_release_limit)
+    log BridgeTokenConfigured(
+        token=_token,
+        enabled=_enabled,
+        daily_release_limit=_daily_release_limit,
+        large_release_threshold=_large_release_threshold,
+    )
 
 
 @external
@@ -128,7 +192,7 @@ def lock_for_bridge(
 ) -> bytes32:
     """
     @notice Locks ERC-20 tokens (e.g. 1 USDC / 1 USDT / 1 WRG) on this chain to trigger autonomous
-            1:1 release on `_target_chain_id` (e.g. Warga Network L1 Chain ID 882026).
+            1:1 release on `_target_chain_id`.
     """
     assert not self.paused, "Bridge paused"
     assert self.token_enabled[_token], "Token not enabled"
@@ -162,22 +226,67 @@ def lock_for_bridge(
     return deposit_id
 
 
+@internal
+def _execute_release(_deposit_id: bytes32):
+    pr: PendingRelease = self.pending_releases[_deposit_id]
+    assert not self.paused, "Bridge paused"
+    assert not pr.executed, "Already executed"
+    assert not pr.vetoed, "Release vetoed"
+    assert not self.processed_deposits[_deposit_id], "Deposit already processed"
+    assert pr.attestations >= self.relayer_threshold, "Relayer quorum not met"
+    assert self.token_locked_balance[pr.token] >= pr.amount, "Insufficient vault liquidity"
+
+    # Enforce 24h outflow circuit breaker
+    if block.timestamp >= self.daily_window_start[pr.token] + 86_400:
+        self.daily_window_start[pr.token] = block.timestamp
+        self.daily_released[pr.token] = 0
+    if self.daily_release_limit[pr.token] > 0:
+        assert self.daily_released[pr.token] + pr.amount <= self.daily_release_limit[pr.token], "Daily release cap exceeded"
+
+    fee_amt: uint256 = (pr.amount * BRIDGE_FEE_BPS) // BPS_DENOM
+    net_amt: uint256 = pr.amount - fee_amt
+
+    # Effects before interactions (CEI)
+    self.pending_releases[_deposit_id].executed = True
+    self.processed_deposits[_deposit_id] = True
+    self.release_pqc_anchor[_deposit_id] = pr.pqc_attestation_hash
+    self.token_locked_balance[pr.token] -= pr.amount
+    self.daily_released[pr.token] += pr.amount
+
+    assert extcall IERC20(pr.token).transfer(pr.recipient, net_amt), "Recipient release failed"
+    if fee_amt > 0:
+        assert extcall IERC20(pr.token).transfer(self.fee_treasury, fee_amt), "Fee transfer failed"
+
+    log BridgeReleased(
+        deposit_id=_deposit_id,
+        token=pr.token,
+        recipient=pr.recipient,
+        net_amount=net_amt,
+        fee_amount=fee_amt,
+        source_chain_id=pr.source_chain_id,
+        pqc_attestation_hash=pr.pqc_attestation_hash,
+    )
+
+
 @external
 @nonreentrant
-def release_from_bridge(
+def attest_release(
     _deposit_id: bytes32,
     _token: address,
     _recipient: address,
     _amount: uint256,
     _source_chain_id: uint256,
     _pqc_attestation_hash: bytes32,
-):
+) -> bool:
     """
-    @notice Autonomously releases 1:1 tokens (minus 0.10% relay fee) on destination chain upon verified
-            cross-chain deposit proof. Enforces permanent replay protection and daily outflow cap.
+    @notice Authorized relayer attests a verified source-chain deposit.
+            Once M-of-N quorum is reached:
+            - Small releases (< large_release_threshold) execute immediately.
+            - Large releases (>= large_release_threshold) enter the optimistic challenge window
+              where guardian/governance may veto fraudulent claims before `finalize_release()`.
     """
     assert not self.paused, "Bridge paused"
-    assert msg.sender == self.relayer_quorum, "Only relayer quorum"
+    assert self.is_relayer[msg.sender], "Only authorized relayer"
     assert self.token_enabled[_token], "Token not enabled"
     assert _deposit_id != empty(bytes32), "Empty deposit ID"
     assert not self.processed_deposits[_deposit_id], "Deposit already processed"
@@ -185,51 +294,87 @@ def release_from_bridge(
     assert _amount > 0, "Zero release amount"
     assert _source_chain_id != chain.id and _source_chain_id > 0, "Invalid source chain"
     assert _pqc_attestation_hash != empty(bytes32), "Missing PQC attestation hash"
-    assert self.token_locked_balance[_token] >= _amount, "Insufficient vault liquidity"
+    assert not self.release_attested[_deposit_id][msg.sender], "Relayer already attested"
 
-    # Enforce 24h outflow circuit breaker
-    if block.timestamp >= self.daily_window_start[_token] + 86400:
-        self.daily_window_start[_token] = block.timestamp
-        self.daily_released[_token] = 0
-    if self.daily_release_limit[_token] > 0:
-        assert self.daily_released[_token] + _amount <= self.daily_release_limit[_token], "Daily release cap exceeded"
+    existing: PendingRelease = self.pending_releases[_deposit_id]
+    assert not existing.vetoed, "Release vetoed"
+    assert not existing.executed, "Already executed"
 
-    fee_amt: uint256 = (_amount * BRIDGE_FEE_BPS) // BPS_DENOM
-    net_amt: uint256 = _amount - fee_amt
+    if existing.attestations == 0:
+        self.pending_releases[_deposit_id] = PendingRelease(
+            token=_token,
+            recipient=_recipient,
+            amount=_amount,
+            source_chain_id=_source_chain_id,
+            pqc_attestation_hash=_pqc_attestation_hash,
+            attestations=1,
+            quorum_reached_at=0,
+            executed=False,
+            vetoed=False,
+        )
+    else:
+        # All relayers in quorum MUST attest identical parameters
+        assert existing.token == _token, "Mismatched token"
+        assert existing.recipient == _recipient, "Mismatched recipient"
+        assert existing.amount == _amount, "Mismatched amount"
+        assert existing.source_chain_id == _source_chain_id, "Mismatched source chain"
+        assert existing.pqc_attestation_hash == _pqc_attestation_hash, "Mismatched PQC hash"
+        self.pending_releases[_deposit_id].attestations += 1
 
-    # Effects before interactions (CEI)
-    self.processed_deposits[_deposit_id] = True
-    self.release_pqc_anchor[_deposit_id] = _pqc_attestation_hash
-    self.token_locked_balance[_token] -= _amount
-    self.daily_released[_token] += _amount
-
-    assert extcall IERC20(_token).transfer(_recipient, net_amt), "Recipient release failed"
-    if fee_amt > 0:
-        assert extcall IERC20(_token).transfer(self.fee_treasury, fee_amt), "Fee transfer failed"
-
-    log BridgeReleased(
+    self.release_attested[_deposit_id][msg.sender] = True
+    att_count: uint256 = self.pending_releases[_deposit_id].attestations
+    log ReleaseAttested(
         deposit_id=_deposit_id,
-        token=_token,
-        recipient=_recipient,
-        net_amount=net_amt,
-        fee_amount=fee_amt,
-        source_chain_id=_source_chain_id,
-        pqc_attestation_hash=_pqc_attestation_hash,
+        relayer=msg.sender,
+        attestations=att_count,
+        quorum_required=self.relayer_threshold,
     )
+
+    if att_count >= self.relayer_threshold and self.pending_releases[_deposit_id].quorum_reached_at == 0:
+        self.pending_releases[_deposit_id].quorum_reached_at = block.timestamp
+        large_thr: uint256 = self.large_release_threshold[_token]
+        needs_challenge: bool = self.challenge_period > 0 and large_thr > 0 and _amount >= large_thr
+        if needs_challenge:
+            log ReleaseQueuedForChallenge(deposit_id=_deposit_id, unlock_at=block.timestamp + self.challenge_period)
+            return False
+        else:
+            self._execute_release(_deposit_id)
+            return True
+    return False
 
 
 @external
-def set_relayer_quorum(_new_relayer: address):
-    assert msg.sender == self.governance, "Only governance"
-    assert _new_relayer != empty(address), "Zero relayer"
-    old_r: address = self.relayer_quorum
-    self.relayer_quorum = _new_relayer
-    log RelayerUpdated(previous_relayer=old_r, new_relayer=_new_relayer)
+@nonreentrant
+def finalize_release(_deposit_id: bytes32):
+    """
+    @notice Permissionlessly finalizes a large quorum-attested release once its optimistic challenge window has passed.
+    """
+    pr: PendingRelease = self.pending_releases[_deposit_id]
+    assert pr.quorum_reached_at > 0, "Quorum not reached"
+    assert not pr.vetoed, "Release vetoed"
+    assert not pr.executed, "Already executed"
+    assert block.timestamp >= pr.quorum_reached_at + self.challenge_period, "Challenge window active"
+    self._execute_release(_deposit_id)
+
+
+@external
+def veto_release(_deposit_id: bytes32, _reason: String[128]):
+    """
+    @notice Guardian or governance vetoes a fraudulent/compromised pending release during its challenge window.
+    """
+    assert msg.sender == self.guardian or msg.sender == self.governance, "Only guardian or governance"
+    pr: PendingRelease = self.pending_releases[_deposit_id]
+    assert pr.attestations > 0, "Release not found"
+    assert not pr.executed, "Already executed"
+    assert not pr.vetoed, "Already vetoed"
+    self.pending_releases[_deposit_id].vetoed = True
+    self.processed_deposits[_deposit_id] = True
+    log ReleaseVetoed(deposit_id=_deposit_id, guardian=msg.sender, reason=_reason)
 
 
 @external
 def toggle_pause():
-    assert msg.sender == self.governance, "Only governance"
+    assert msg.sender == self.governance or msg.sender == self.guardian, "Only governance or guardian"
     self.paused = not self.paused
 
 

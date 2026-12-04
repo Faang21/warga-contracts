@@ -595,9 +595,11 @@ def test_warga_regional_token_and_registry_v21():
 
 
 def test_warga_multi_currency_vault_slippage_oracle_and_quantum_v21():
-    """WargaMultiCurrencyVault.vy: segregated swap, slippage guard, 5% deviation breaker, staleness & QuantumGuard."""
+    """WargaMultiCurrencyVault.vy v2.2: M-of-N Multi-Oracle quorum, LP shares + unpausable withdraw, slippage & staleness."""
     gov = boa.env.generate_address("mcv_gov")
-    oracle = boa.env.generate_address("mcv_oracle")
+    oracle1 = boa.env.generate_address("mcv_oracle1")
+    oracle2 = boa.env.generate_address("mcv_oracle2")
+    oracle3 = boa.env.generate_address("mcv_oracle3")
     treasury = boa.env.generate_address("mcv_treasury")
     lp = boa.env.generate_address("mcv_lp")
     trader = boa.env.generate_address("mcv_trader")
@@ -618,19 +620,38 @@ def test_warga_multi_currency_vault_slippage_oracle_and_quantum_v21():
             0, gov, lp, 1_000_000 * 10**18,
         )
         usdc.mint(trader, 5_000 * 10**6)
-        vault = boa.load(f"{CONTRACTS_DIR}/WargaMultiCurrencyVault.vy", gov, oracle, treasury, 300, 500)
+        # 2-of-3 Multi-Oracle Quorum
+        vault = boa.load(
+            f"{CONTRACTS_DIR}/WargaMultiCurrencyVault.vy",
+            gov, [oracle1, oracle2, oracle3], 2, treasury, 300, 500
+        )
         vault.configure_token(usdc.address, 6, 100_000_000, 500_000 * 10**6)   # $1.00
         vault.configure_token(myr.address, 18, 24_000_000, 500_000 * 10**18)   # $0.24
 
     with boa.env.prank(lp):
         usdc.approve(vault.address, 500_000 * 10**6)
         myr.approve(vault.address, 500_000 * 10**18)
-        vault.deposit_liquidity(usdc.address, 500_000 * 10**6)
-        vault.deposit_liquidity(myr.address, 500_000 * 10**18)
+        usdc_shares = vault.deposit_liquidity(usdc.address, 500_000 * 10**6)
+        myr_shares = vault.deposit_liquidity(myr.address, 500_000 * 10**18)
+    assert usdc_shares == 500_000 * 10**6
+    assert myr_shares == 500_000 * 10**18
 
-    # 5% Oracle Deviation Circuit Breaker must revert on 20% manipulation jump
-    with boa.env.prank(oracle), boa.reverts("Oracle deviation breaker triggered"):
-        vault.update_oracle_price(myr.address, 30_000_000)
+    # Single oracle CANNOT unilaterally change price (2-of-3 quorum required)
+    with boa.env.prank(oracle1):
+        committed_1 = vault.submit_oracle_price(myr.address, 1, 24_500_000)
+    assert committed_1 is False
+    assert vault.price_usd_e8(myr.address) == 24_000_000
+    # Same oracle cannot double-vote in same round
+    with boa.env.prank(oracle1), boa.reverts("Oracle already voted in round"):
+        vault.submit_oracle_price(myr.address, 1, 24_500_000)
+    # 5% Oracle Deviation Circuit Breaker must revert on 20% jump
+    with boa.env.prank(oracle2), boa.reverts("Oracle deviation breaker triggered"):
+        vault.submit_oracle_price(myr.address, 1, 30_000_000)
+    # Second distinct oracle completes 2-of-3 quorum -> price commits!
+    with boa.env.prank(oracle2):
+        committed_2 = vault.submit_oracle_price(myr.address, 1, 24_500_000)
+    assert committed_2 is True
+    assert vault.price_usd_e8(myr.address) == 24_500_000
 
     # Slippage min_amount_out must revert if unrealistic min requested
     amt_in = 100 * 10**6
@@ -646,6 +667,15 @@ def test_warga_multi_currency_vault_slippage_oracle_and_quantum_v21():
     assert out == net_out
     assert myr.balanceOf(trader) == net_out
 
+    # ALWAYS-OPEN LP withdrawal: even if vault is paused, LP can ALWAYS withdraw liquidity + accrued fees!
+    with boa.env.prank(gov):
+        vault.set_global_paused(True)
+    with boa.env.prank(lp):
+        withdrawn_usdc = vault.withdraw_liquidity(usdc.address, usdc_shares // 10, 1)
+    assert withdrawn_usdc > 50_000 * 10**6  # Principal (50,000) + swap inflow share!
+    with boa.env.prank(gov):
+        vault.set_global_paused(False)
+
     # Staleness guard: advance time > 300s -> swap must revert
     boa.env.time_travel(seconds=350)
     with boa.env.prank(trader), boa.reverts("Stale input oracle"):
@@ -658,9 +688,12 @@ def test_warga_multi_currency_vault_slippage_oracle_and_quantum_v21():
 
 
 def test_warga_bridge_vault_autonomous_1to1_and_anti_replay_v21():
-    """WargaBridgeVault.vy: 1:1 lock-and-release, 0.10% fee, anti-replay deposit_id, 24h cap."""
+    """WargaBridgeVault.vy v2.2: M-of-N Multi-Relayer quorum, Optimistic Challenge Window + Guardian Veto, anti-replay."""
     gov = boa.env.generate_address("br_gov")
-    relayer = boa.env.generate_address("br_relayer")
+    guardian = boa.env.generate_address("br_guardian")
+    rel1 = boa.env.generate_address("br_rel1")
+    rel2 = boa.env.generate_address("br_rel2")
+    rel3 = boa.env.generate_address("br_rel3")
     treasury = boa.env.generate_address("br_treasury")
     user = boa.env.generate_address("br_user")
     attacker = boa.env.generate_address("br_attacker")
@@ -671,29 +704,108 @@ def test_warga_bridge_vault_autonomous_1to1_and_anti_replay_v21():
             "Warga USD Coin", "USDC", "US", 6,
             "https://warganetwork.org/assets/tokens/usdc.png",
             "https://warganetwork.org/assets/tokens/usdc.png",
-            0, gov, user, 10_000 * 10**6,
+            0, gov, user, 20_000 * 10**6,
         )
-        bridge = boa.load(f"{CONTRACTS_DIR}/WargaBridgeVault.vy", gov, relayer, treasury)
-        bridge.configure_bridge_token(usdc.address, True, 5_000 * 10**6)
+        # 2-of-3 Multi-Relayer Quorum + 1-hour optimistic challenge window for large releases (>= 2,000 USDC)
+        bridge = boa.load(
+            f"{CONTRACTS_DIR}/WargaBridgeVault.vy",
+            gov, guardian, treasury, [rel1, rel2, rel3], 2, 3600
+        )
+        bridge.configure_bridge_token(usdc.address, True, 10_000 * 10**6, 2_000 * 10**6)
 
     with boa.env.prank(user):
-        usdc.approve(bridge.address, 2_000 * 10**6)
-        dep_id = bridge.lock_for_bridge(usdc.address, 1_000 * 10**6, 882026, user)
+        usdc.approve(bridge.address, 10_000 * 10**6)
+        dep_small = bridge.lock_for_bridge(usdc.address, 1_000 * 10**6, 882026, user)
+        dep_large = bridge.lock_for_bridge(usdc.address, 3_000 * 10**6, 882026, user)
+        dep_fraud = bridge.lock_for_bridge(usdc.address, 2_500 * 10**6, 882026, user)
 
-    assert bridge.token_locked_balance(usdc.address) == 1_000 * 10**6
     pqc_hash = hashlib.sha256(b"ML-DSA-65-BRIDGE-ATTESTATION").digest()
 
-    # Unauthorized attacker cannot release
-    with boa.env.prank(attacker), boa.reverts("Only relayer quorum"):
-        bridge.release_from_bridge(dep_id, usdc.address, attacker, 1_000 * 10**6, 42161, pqc_hash)
+    # Unauthorized attacker cannot attest
+    with boa.env.prank(attacker), boa.reverts("Only authorized relayer"):
+        bridge.attest_release(dep_small, usdc.address, attacker, 1_000 * 10**6, 42161, pqc_hash)
 
-    # Legitimate 1:1 release (minus 0.10% fee)
+    # Small release (< 2,000 USDC): 1 relayer is NOT enough; 2nd relayer completes 2-of-3 quorum and executes immediately!
     bal_before = usdc.balanceOf(user)
-    with boa.env.prank(relayer):
-        bridge.release_from_bridge(dep_id, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash)
+    with boa.env.prank(rel1):
+        done1 = bridge.attest_release(dep_small, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash)
+    assert done1 is False
+    assert usdc.balanceOf(user) == bal_before
+    with boa.env.prank(rel2):
+        done2 = bridge.attest_release(dep_small, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash)
+    assert done2 is True
     assert usdc.balanceOf(user) - bal_before == 999 * 10**6
     assert usdc.balanceOf(treasury) == 1 * 10**6
 
     # Replay of same deposit_id MUST revert forever
-    with boa.env.prank(relayer), boa.reverts("Deposit already processed"):
-        bridge.release_from_bridge(dep_id, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash)
+    with boa.env.prank(rel3), boa.reverts("Deposit already processed"):
+        bridge.attest_release(dep_small, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash)
+
+    # Large release (>= 2,000 USDC): enters 1-hour optimistic challenge window after 2-of-3 quorum
+    with boa.env.prank(rel1):
+        bridge.attest_release(dep_large, usdc.address, user, 3_000 * 10**6, 42161, pqc_hash)
+    with boa.env.prank(rel2):
+        queued = bridge.attest_release(dep_large, usdc.address, user, 3_000 * 10**6, 42161, pqc_hash)
+    assert queued is False  # Queued for challenge, NOT executed yet!
+    with boa.reverts("Challenge window active"):
+        bridge.finalize_release(dep_large)
+    boa.env.time_travel(seconds=3601)
+    bal_pre_large = usdc.balanceOf(user)
+    bridge.finalize_release(dep_large)
+    assert usdc.balanceOf(user) - bal_pre_large == 2_997 * 10**6
+
+    # Compromised relayers attempting fraudulent large release -> Guardian VETOES during challenge window!
+    with boa.env.prank(rel1):
+        bridge.attest_release(dep_fraud, usdc.address, attacker, 2_500 * 10**6, 42161, pqc_hash)
+    with boa.env.prank(rel2):
+        bridge.attest_release(dep_fraud, usdc.address, attacker, 2_500 * 10**6, 42161, pqc_hash)
+    with boa.env.prank(guardian):
+        bridge.veto_release(dep_fraud, "Fraudulent relayer attestation detected")
+    boa.env.time_travel(seconds=4000)
+    with boa.reverts("Release vetoed"):
+        bridge.finalize_release(dep_fraud)
+    assert usdc.balanceOf(attacker) == 0
+
+
+def test_merchant_escrow_v22_abandoned_dispute_failsafe_evidence_and_split():
+    """MerchantEscrow.vy v2.2: 14-day abandoned dispute reclaim failsafe, evidence hashes & partial split resolution."""
+    buyer = boa.env.generate_address("e22_buyer")
+    merchant = boa.env.generate_address("e22_merchant")
+    operator = boa.env.generate_address("e22_operator")
+    custodian = boa.env.generate_address("e22_custodian")
+
+    with boa.env.prank(custodian):
+        idr = boa.load(f"{CONTRACTS_DIR}/IDRToken.vy", custodian, buyer, 500_000 * 10**18)
+        escrow = boa.load(f"{CONTRACTS_DIR}/MerchantEscrow.vy", idr.address, operator)
+
+    # 1. Partial split resolution + evidence hash anchoring
+    oid1 = hashlib.sha256(b"ORD-SPLIT-001").digest()
+    with boa.env.prank(buyer):
+        idr.approve(escrow.address, 200_000 * 10**18)
+        escrow.lock_order(oid1, merchant, 100_000 * 10**18)
+        escrow.open_dispute(oid1, "Partial delivery received")
+        ev_b = hashlib.sha256(b"ipfs://buyer-photo-proof").digest()
+        escrow.submit_dispute_evidence(oid1, ev_b)
+    with boa.env.prank(merchant):
+        ev_m = hashlib.sha256(b"ipfs://merchant-receipt-proof").digest()
+        escrow.submit_dispute_evidence(oid1, ev_m)
+    assert escrow.buyer_evidence(oid1) == ev_b
+    assert escrow.merchant_evidence(oid1) == ev_m
+
+    boa.env.time_travel(seconds=86_401)
+    with boa.env.prank(operator):
+        escrow.resolve_dispute_split(oid1, 60_000 * 10**18, "60% delivered, 40% refunded")
+    assert idr.balanceOf(merchant) == 60_000 * 10**18
+
+    # 2. Abandoned dispute 14-day failsafe (operator disappears -> buyer reclaims 100% permissionlessly!)
+    oid2 = hashlib.sha256(b"ORD-HANG-002").digest()
+    with boa.env.prank(buyer):
+        escrow.lock_order(oid2, merchant, 100_000 * 10**18)
+        escrow.open_dispute(oid2, "Item never arrived")
+        with boa.reverts("Dispute timeout not reached"):
+            escrow.claim_abandoned_dispute(oid2)
+    bal_before_reclaim = idr.balanceOf(buyer)
+    boa.env.time_travel(seconds=1_209_601)
+    with boa.env.prank(buyer):
+        escrow.claim_abandoned_dispute(oid2)
+    assert idr.balanceOf(buyer) - bal_before_reclaim == 100_000 * 10**18
