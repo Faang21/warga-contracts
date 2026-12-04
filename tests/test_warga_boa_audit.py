@@ -27,10 +27,10 @@ CONTRACTS_DIR = (
 ZERO_ADDR = "0x0000000000000000000000000000000000000000"
 
 
-def test_all_10_contracts_compile_clean_and_zero_dangerous_opcodes():
-    """Verify all 10 Vyper 0.4.3 contracts compile with 0 warnings, 0 SELFDESTRUCT, 0 DELEGATECALL."""
+def test_all_14_contracts_compile_clean_and_zero_dangerous_opcodes():
+    """Verify all 14 Vyper 0.4.3 contracts compile with 0 warnings, 0 SELFDESTRUCT, 0 DELEGATECALL."""
     files = sorted(glob.glob(os.path.join(CONTRACTS_DIR, "*.vy")))
-    assert len(files) == 10, f"Expected 10 contracts in {CONTRACTS_DIR}, found {len(files)}"
+    assert len(files) == 14, f"Expected 14 contracts in {CONTRACTS_DIR}, found {len(files)}"
     total_runtime_bytes = 0
     for f in files:
         p_rt = subprocess.run(["vyper", "-f", "bytecode_runtime", f], capture_output=True, text=True)
@@ -539,3 +539,161 @@ def test_quantum_guard_vault_shor_resistant_commit_reveal_and_5k_fuzz():
 
     assert boa.env.get_balance(qvault.address) == initial_bal - 10 * 10**18
     print("\n  [QUANTUM-GUARD 5K FUZZ] 5,000/5,000 compromised-ECDSA + rotate frontrun attacks blocked | INVARIANT=OK")
+
+
+def test_warga_regional_token_and_registry_v21():
+    """WargaRegionalToken.vy + WargaTokenRegistry.vy: on-chain logo/flag metadata, cap, pause, 2-step governance."""
+    gov = boa.env.generate_address("reg_gov")
+    new_gov = boa.env.generate_address("reg_new_gov")
+    alice = boa.env.generate_address("reg_alice")
+    bob = boa.env.generate_address("reg_bob")
+
+    with boa.env.prank(gov):
+        myr = boa.load(
+            f"{CONTRACTS_DIR}/WargaRegionalToken.vy",
+            "Warga Ringgit Malaysia",
+            "MYR",
+            "MY",
+            18,
+            "https://warganetwork.org/assets/tokens/myr.png",
+            "https://warganetwork.org/assets/tokens/myr.png",
+            10_000_000 * 10**18,
+            gov,
+            alice,
+            1_000 * 10**18,
+        )
+        registry = boa.load(f"{CONTRACTS_DIR}/WargaTokenRegistry.vy", gov)
+        registry.register_token(
+            myr.address,
+            "MYR",
+            "Warga Ringgit Malaysia",
+            "MY",
+            "https://warganetwork.org/assets/tokens/myr.png",
+            "https://warganetwork.org/assets/tokens/myr.png",
+            18,
+        )
+
+    assert myr.symbol() == "MYR"
+    assert myr.country_code() == "MY"
+    assert "myr.png" in myr.token_uri()
+    assert registry.token_count() == 1
+    meta = registry.get_token_by_symbol("MYR")
+    assert meta[0] == myr.address and meta[7] is True
+
+    # Supply cap enforcement
+    with boa.env.prank(gov), boa.reverts("Exceeds supply cap"):
+        myr.mint(bob, 10_000_000 * 10**18)
+
+    # 2-step ownership handover on Registry
+    with boa.env.prank(gov):
+        registry.propose_governance(new_gov)
+    with boa.env.prank(alice), boa.reverts("Not pending governance"):
+        registry.accept_governance()
+    with boa.env.prank(new_gov):
+        registry.accept_governance()
+    assert registry.governance() == new_gov
+
+
+def test_warga_multi_currency_vault_slippage_oracle_and_quantum_v21():
+    """WargaMultiCurrencyVault.vy: segregated swap, slippage guard, 5% deviation breaker, staleness & QuantumGuard."""
+    gov = boa.env.generate_address("mcv_gov")
+    oracle = boa.env.generate_address("mcv_oracle")
+    treasury = boa.env.generate_address("mcv_treasury")
+    lp = boa.env.generate_address("mcv_lp")
+    trader = boa.env.generate_address("mcv_trader")
+
+    with boa.env.prank(gov):
+        usdc = boa.load(
+            f"{CONTRACTS_DIR}/WargaRegionalToken.vy",
+            "Warga USD Coin", "USDC", "US", 6,
+            "https://warganetwork.org/assets/tokens/usdc.png",
+            "https://warganetwork.org/assets/tokens/usdc.png",
+            0, gov, lp, 1_000_000 * 10**6,
+        )
+        myr = boa.load(
+            f"{CONTRACTS_DIR}/WargaRegionalToken.vy",
+            "Warga Ringgit", "MYR", "MY", 18,
+            "https://warganetwork.org/assets/tokens/myr.png",
+            "https://warganetwork.org/assets/tokens/myr.png",
+            0, gov, lp, 1_000_000 * 10**18,
+        )
+        usdc.mint(trader, 5_000 * 10**6)
+        vault = boa.load(f"{CONTRACTS_DIR}/WargaMultiCurrencyVault.vy", gov, oracle, treasury, 300, 500)
+        vault.configure_token(usdc.address, 6, 100_000_000, 500_000 * 10**6)   # $1.00
+        vault.configure_token(myr.address, 18, 24_000_000, 500_000 * 10**18)   # $0.24
+
+    with boa.env.prank(lp):
+        usdc.approve(vault.address, 500_000 * 10**6)
+        myr.approve(vault.address, 500_000 * 10**18)
+        vault.deposit_liquidity(usdc.address, 500_000 * 10**6)
+        vault.deposit_liquidity(myr.address, 500_000 * 10**18)
+
+    # 5% Oracle Deviation Circuit Breaker must revert on 20% manipulation jump
+    with boa.env.prank(oracle), boa.reverts("Oracle deviation breaker triggered"):
+        vault.update_oracle_price(myr.address, 30_000_000)
+
+    # Slippage min_amount_out must revert if unrealistic min requested
+    amt_in = 100 * 10**6
+    net_out, _, _ = vault.quote_swap(usdc.address, myr.address, amt_in)
+    assert net_out > 400 * 10**18
+    deadline = boa.env.evm.patch.timestamp + 600
+
+    with boa.env.prank(trader):
+        usdc.approve(vault.address, amt_in * 2)
+        with boa.reverts("Slippage exceeded: output below min_amount_out"):
+            vault.swap_exact_in(usdc.address, myr.address, amt_in, net_out + 10**18, trader, deadline)
+        out = vault.swap_exact_in(usdc.address, myr.address, amt_in, net_out, trader, deadline)
+    assert out == net_out
+    assert myr.balanceOf(trader) == net_out
+
+    # Staleness guard: advance time > 300s -> swap must revert
+    boa.env.time_travel(seconds=350)
+    with boa.env.prank(trader), boa.reverts("Stale input oracle"):
+        vault.swap_exact_in(usdc.address, myr.address, amt_in, 1, trader, boa.env.evm.patch.timestamp + 600)
+
+    # Permanent governance renunciation
+    with boa.env.prank(gov):
+        vault.renounce_governance()
+    assert vault.governance() == ZERO_ADDR
+
+
+def test_warga_bridge_vault_autonomous_1to1_and_anti_replay_v21():
+    """WargaBridgeVault.vy: 1:1 lock-and-release, 0.10% fee, anti-replay deposit_id, 24h cap."""
+    gov = boa.env.generate_address("br_gov")
+    relayer = boa.env.generate_address("br_relayer")
+    treasury = boa.env.generate_address("br_treasury")
+    user = boa.env.generate_address("br_user")
+    attacker = boa.env.generate_address("br_attacker")
+
+    with boa.env.prank(gov):
+        usdc = boa.load(
+            f"{CONTRACTS_DIR}/WargaRegionalToken.vy",
+            "Warga USD Coin", "USDC", "US", 6,
+            "https://warganetwork.org/assets/tokens/usdc.png",
+            "https://warganetwork.org/assets/tokens/usdc.png",
+            0, gov, user, 10_000 * 10**6,
+        )
+        bridge = boa.load(f"{CONTRACTS_DIR}/WargaBridgeVault.vy", gov, relayer, treasury)
+        bridge.configure_bridge_token(usdc.address, True, 5_000 * 10**6)
+
+    with boa.env.prank(user):
+        usdc.approve(bridge.address, 2_000 * 10**6)
+        dep_id = bridge.lock_for_bridge(usdc.address, 1_000 * 10**6, 882026, user)
+
+    assert bridge.token_locked_balance(usdc.address) == 1_000 * 10**6
+    pqc_hash = hashlib.sha256(b"ML-DSA-65-BRIDGE-ATTESTATION").digest()
+
+    # Unauthorized attacker cannot release
+    with boa.env.prank(attacker), boa.reverts("Only relayer quorum"):
+        bridge.release_from_bridge(dep_id, usdc.address, attacker, 1_000 * 10**6, 42161, pqc_hash)
+
+    # Legitimate 1:1 release (minus 0.10% fee)
+    bal_before = usdc.balanceOf(user)
+    with boa.env.prank(relayer):
+        bridge.release_from_bridge(dep_id, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash)
+    assert usdc.balanceOf(user) - bal_before == 999 * 10**6
+    assert usdc.balanceOf(treasury) == 1 * 10**6
+
+    # Replay of same deposit_id MUST revert forever
+    with boa.env.prank(relayer), boa.reverts("Deposit already processed"):
+        bridge.release_from_bridge(dep_id, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash)

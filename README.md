@@ -4,9 +4,9 @@
 
 Official open-source smart contract suite for **Warga Network** ([warganetwork.org](https://warganetwork.org)) and **UMKM Rumahan Digital** ([umkmrumahan.com](https://umkmrumahan.com)) — a live Indonesian hyperlocal MSME super-app expanding its on-chain escrow, settlement, and KYC reputation layer onto **Arbitrum One** and **Arbitrum Orbit**.
 
-All 10 contracts are written in **Vyper `0.4.3`** (`# pragma version ^0.4.3`) with zero external dependencies and verified to compile cleanly with `vyper 0.4.3+commit.bff19ea2`.
+All 14 contracts are written in **Vyper `0.4.3`** (`# pragma version ^0.4.3`) with zero external dependencies and verified to compile cleanly with `vyper 0.4.3+commit.bff19ea2` (`0` warnings, `0` errors).
 
-## Contract Inventory & Exact Audit Scope
+## Contract Inventory & Exact Audit Scope (`v2.1.0`)
 
 | File | Description | Exact SLOC |
 | :--- | :--- | ---: |
@@ -20,7 +20,13 @@ All 10 contracts are written in **Vyper `0.4.3`** (`# pragma version ^0.4.3`) wi
 | `USDTToken.vy` | Custodial USD settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover *(native USDC/USDT preferred on Arbitrum One)* | 150 |
 | `JPYToken.vy` | Custodial JPY settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover | 150 |
 | `QuantumGuardVault.vy` | **On-Chain Shor-Resistant Two-Phase SHA-256 Commit-Reveal Vault** enforcing `>= 2`-block anti-front-running delay on **BOTH withdrawals AND `rotate_anchor()`**, atomic one-time anchor rotation, 2-step ownership handover, and full NatSpec | 282 |
-| **Total** | **10 Vyper 0.4.3 Contracts (`v2.0.0-rc2` Freeze — 0 Warnings, 0 Dangerous Opcodes)** | **1,841 SLOC** |
+| `WargaMultiCurrencyVault.vy` | **Unified Autonomous 13-Currency Swap & Liquidity Vault** (`USDC/USDT/WRG/IDR/MYR/THB/SGD/JPY/AUD/VND/KHR/BND/PHP`) with segregated per-token reserves, live oracle staleness & `5%` deviation breaker, AMM price impact + `min_amount_out` slippage guard, 2-phase `QuantumGuard` commit-reveal, and permanent `renounce_governance()` | 320 |
+| `WargaBridgeVault.vy` | **Autonomous 1:1 Cross-Chain Bridge Lock & Release Vault** deployable on Arbitrum One, BSC, Polygon, Base, Ethereum & Warga L1 (`lock_for_bridge` / `release_from_bridge`, permanent replay immunity, 24h outflow cap, PQC `ML-DSA-65` attestation hash anchor) | 211 |
+| `WargaRegionalToken.vy` | Parameterized ERC-20 settlement token for global multi-country marketplace corridors (`USDC`, `MYR`, `THB`, `SGD`, `AUD`, `VND`, `KHR`, `BND`, `PHP`) with on-chain `logo_uri`, `flag_uri`, `country_code`, `token_uri()` (EIP-7572), supply cap & 2-step custodian | 189 |
+| `WargaTokenRegistry.vy` | Official On-Chain Token & Logo/Flag Directory for Warga Network L1 (`882026`), mapping all 13 verified L1 tokens to addresses, ISO country codes, `logo_uri`, and `flag_uri` | 110 |
+| **Total** | **14 Vyper 0.4.3 Contracts (`v2.1.0` — 0 Warnings, 0 Dangerous Opcodes, 12/12 Titanoboa Tests)** | **2,671 SLOC** |
+
+> **Canonical Token List (`tokenlist.json`):** Standard EIP/Uniswap TokenList with `logoURI` & `flagURI` for all 13 verified L1 tokens live at `https://warganetwork.org/tokenlist.json`.
 
 ## Live Genesis Supply Allocation (`1,000,000,000 WRG` Fixed — 100% Minted at Genesis)
 

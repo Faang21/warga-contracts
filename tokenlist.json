@@ -1,0 +1,217 @@
+{
+  "name": "Warga Network Official L1 Token List",
+  "timestamp": "2026-12-04T06:51:41Z",
+  "version": {
+    "major": 2,
+    "minor": 1,
+    "patch": 0
+  },
+  "logoURI": "https://warganetwork.org/assets/tokens/wrg.svg",
+  "keywords": [
+    "warga-network",
+    "umkm-rumahan",
+    "asean",
+    "apac",
+    "vyper",
+    "layer-1",
+    "882026"
+  ],
+  "registryContract": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+  "tokens": [
+    {
+      "chainId": 882026,
+      "address": "0x71c7656ec7ab88b098defb751b7401b5f6d8976f",
+      "symbol": "WRG",
+      "name": "Warga Coin ($WRG \u2014 100% Fixed Genesis Supply)",
+      "decimals": 18,
+      "logoURI": "https://warganetwork.org/assets/tokens/wrg.svg",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/idr.png",
+        "countryCode": "ID",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    },
+    {
+      "chainId": 882026,
+      "address": "0x4044b274536c7e4d371cfe47f9c3dd4d7811b26c",
+      "symbol": "IDR",
+      "name": "Warga Rupiah Settlement Wrapper ($IDR)",
+      "decimals": 18,
+      "logoURI": "https://warganetwork.org/assets/tokens/idr.png",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/idr.png",
+        "countryCode": "ID",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    },
+    {
+      "chainId": 882026,
+      "address": "0x99ed79a6435be307d025d61831c8688b2a7ff7cb",
+      "symbol": "USDT",
+      "name": "Warga USD Settlement Wrapper ($USDT)",
+      "decimals": 18,
+      "logoURI": "https://warganetwork.org/assets/tokens/usdt.png",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/usdt.png",
+        "countryCode": "US",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    },
+    {
+      "chainId": 882026,
+      "address": "0xf2882d309c0c8711df113ab8336627936183cd38",
+      "symbol": "USDC",
+      "name": "Warga USD Coin (USDC)",
+      "decimals": 6,
+      "logoURI": "https://warganetwork.org/assets/tokens/usdc.png",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/usdc.png",
+        "countryCode": "US",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    },
+    {
+      "chainId": 882026,
+      "address": "0xbae92c718537c5e4eb8b230bc060af4a43450536",
+      "symbol": "JPY",
+      "name": "Warga Yen Settlement Wrapper ($JPY)",
+      "decimals": 18,
+      "logoURI": "https://warganetwork.org/assets/tokens/jpy.png",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/jpy.png",
+        "countryCode": "JP",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    },
+    {
+      "chainId": 882026,
+      "address": "0x485fcbabe014fbb9b0b05942d8121d3d08cef15a",
+      "symbol": "MYR",
+      "name": "Warga Ringgit Malaysia (MYR)",
+      "decimals": 18,
+      "logoURI": "https://warganetwork.org/assets/tokens/myr.png",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/myr.png",
+        "countryCode": "MY",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    },
+    {
+      "chainId": 882026,
+      "address": "0x22d8a9d24ba4088435e38fd32f007da8a734cfc0",
+      "symbol": "THB",
+      "name": "Warga Baht Thailand (THB)",
+      "decimals": 18,
+      "logoURI": "https://warganetwork.org/assets/tokens/thb.png",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/thb.png",
+        "countryCode": "TH",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    },
+    {
+      "chainId": 882026,
+      "address": "0x8b5bb89e1c68c9b82d4fbce502d1c80d4dfe19e3",
+      "symbol": "SGD",
+      "name": "Warga Dolar Singapura (SGD)",
+      "decimals": 18,
+      "logoURI": "https://warganetwork.org/assets/tokens/sgd.png",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/sgd.png",
+        "countryCode": "SG",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    },
+    {
+      "chainId": 882026,
+      "address": "0xacfb55cf63212e8c38e43465b2367939438fb94a",
+      "symbol": "AUD",
+      "name": "Warga Dolar Australia (AUD)",
+      "decimals": 18,
+      "logoURI": "https://warganetwork.org/assets/tokens/aud.png",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/aud.png",
+        "countryCode": "AU",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    },
+    {
+      "chainId": 882026,
+      "address": "0x8e77b07cc64aba56a6fc5ff8578174685e96d6d8",
+      "symbol": "VND",
+      "name": "Warga Dong Vietnam (VND)",
+      "decimals": 18,
+      "logoURI": "https://warganetwork.org/assets/tokens/vnd.png",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/vnd.png",
+        "countryCode": "VN",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    },
+    {
+      "chainId": 882026,
+      "address": "0xd0ba1b489822955e996569d16f2caa62c1267c60",
+      "symbol": "KHR",
+      "name": "Warga Riel Kamboja (KHR)",
+      "decimals": 18,
+      "logoURI": "https://warganetwork.org/assets/tokens/khr.png",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/khr.png",
+        "countryCode": "KH",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    },
+    {
+      "chainId": 882026,
+      "address": "0x2dfd24cd7d46754e67c811eec033dc742ac3023b",
+      "symbol": "BND",
+      "name": "Warga Dolar Brunei (BND)",
+      "decimals": 18,
+      "logoURI": "https://warganetwork.org/assets/tokens/bnd.png",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/bnd.png",
+        "countryCode": "BN",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    },
+    {
+      "chainId": 882026,
+      "address": "0xd0641e4ec24da458ee124ae5ac075b9459a4b274",
+      "symbol": "PHP",
+      "name": "Warga Peso Filipina (PHP)",
+      "decimals": 18,
+      "logoURI": "https://warganetwork.org/assets/tokens/php.png",
+      "extensions": {
+        "flagURI": "https://warganetwork.org/assets/tokens/php.png",
+        "countryCode": "PH",
+        "registryAddress": "0x4d272b4ae298ce31bed33a1f821e5250322b38dd",
+        "compiler": "vyper-0.4.3",
+        "verified": true
+      }
+    }
+  ]
+}
