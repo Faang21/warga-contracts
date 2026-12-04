@@ -1,12 +1,15 @@
 """
-Warga Network L1 - Official Titanoboa (v0.2.8) + Vyper (v0.4.3) Security & Invariant Audit Suite (v2.0).
-Covers all 10 production Vyper smart contracts + 15,500 live property-based invariant fuzz iterations:
+Warga Network L1 - Official Titanoboa (v0.2.8) + Vyper (v0.4.3) Security & Invariant Audit Suite (v2.2.0).
+Covers all 14 production Vyper 0.4.3 smart contracts + 17,500 live property-based invariant fuzz iterations:
   - 10,000-iteration adversarial fuzz on WrgVault.vy
   - 5,000-iteration compromised-ECDSA quantum attacker fuzz on QuantumGuardVault.vy
+  - 1,000-iteration M-of-N oracle, swap & LP share conservation fuzz on WargaMultiCurrencyVault.vy (v2.2)
   - 500-iteration constant-product (x * y >= k) AMM fuzz on WargaSwapV3Pool.vy
-  - Full v2 hardening checks: Escrow expiry & dispute freeze, 24h custodial daily mint cap,
-    complete WargaCoin pause (transfer/approve/burn), AMM emergency pause with guaranteed LP exit,
-    2-step ownership/governance/operator handovers, and stray-token recovery guards.
+  - 500-iteration M-of-N multi-relayer, optimistic challenge & Guardian veto fuzz on WargaBridgeVault.vy (v2.2)
+  - 500-iteration partial split & 14-day abandoned-dispute failsafe fuzz on MerchantEscrow.vy (v2.2)
+  - Full v2.2 hardening checks: Escrow expiry/dispute freeze/evidence/split/14d failsafe, 24h custodial
+    daily mint cap, complete WargaCoin pause, AMM & MultiCurrencyVault guaranteed LP exit, 2-step handovers,
+    and stray-token recovery guards.
 """
 import glob
 import hashlib
@@ -809,3 +812,301 @@ def test_merchant_escrow_v22_abandoned_dispute_failsafe_evidence_and_split():
     with boa.env.prank(buyer):
         escrow.claim_abandoned_dispute(oid2)
     assert idr.balanceOf(buyer) - bal_before_reclaim == 100_000 * 10**18
+
+
+def test_warga_multi_currency_vault_v22_1000_iteration_invariant_fuzz():
+    """WargaMultiCurrencyVault.vy v2.2: 1,000-iteration fuzz of M-of-N oracle, swaps, LP shares & balance conservation."""
+    gov = boa.env.generate_address("mcvf_gov")
+    o1 = boa.env.generate_address("mcvf_o1")
+    o2 = boa.env.generate_address("mcvf_o2")
+    o3 = boa.env.generate_address("mcvf_o3")
+    attacker = boa.env.generate_address("mcvf_att")
+    treasury = boa.env.generate_address("mcvf_treasury")
+    lp1 = boa.env.generate_address("mcvf_lp1")
+    lp2 = boa.env.generate_address("mcvf_lp2")
+    trader = boa.env.generate_address("mcvf_trader")
+
+    with boa.env.prank(gov):
+        usdc = boa.load(
+            f"{CONTRACTS_DIR}/WargaRegionalToken.vy",
+            "Warga USD Coin", "USDC", "US", 6,
+            "https://warganetwork.org/assets/tokens/usdc.png",
+            "https://warganetwork.org/assets/tokens/usdc.png",
+            0, gov, lp1, 50_000_000 * 10**6,
+        )
+        myr = boa.load(
+            f"{CONTRACTS_DIR}/WargaRegionalToken.vy",
+            "Warga Ringgit", "MYR", "MY", 18,
+            "https://warganetwork.org/assets/tokens/myr.png",
+            "https://warganetwork.org/assets/tokens/myr.png",
+            0, gov, lp1, 200_000_000 * 10**18,
+        )
+        usdc.mint(lp2, 10_000_000 * 10**6)
+        myr.mint(lp2, 40_000_000 * 10**18)
+        usdc.mint(trader, 5_000_000 * 10**6)
+        myr.mint(trader, 20_000_000 * 10**18)
+
+        vault = boa.load(
+            f"{CONTRACTS_DIR}/WargaMultiCurrencyVault.vy",
+            gov, [o1, o2, o3], 2, treasury, 3600, 500
+        )
+        vault.configure_token(usdc.address, 6, 100_000_000, 20_000_000 * 10**6)
+        vault.configure_token(myr.address, 18, 24_000_000, 80_000_000 * 10**18)
+
+    for acct in (lp1, lp2, trader):
+        usdc.approve(vault.address, 10**30, sender=acct)
+        myr.approve(vault.address, 10**30, sender=acct)
+
+    vault.deposit_liquidity(usdc.address, 5_000_000 * 10**6, sender=lp1)
+    vault.deposit_liquidity(myr.address, 20_000_000 * 10**18, sender=lp1)
+
+    rng = random.Random(88202622)
+    round_id = 1
+    swaps_ok = oracle_ok = attacks_blocked = lp_ops = 0
+
+    for i in range(1_000):
+        action = rng.random()
+        if action < 0.55:
+            # Bidirectional swaps with strict slippage & reserve conservation check
+            deadline = boa.env.evm.patch.timestamp + 600
+            if rng.random() < 0.5:
+                amt = rng.randint(10, 2_000) * 10**6
+                net_out, _, _ = vault.quote_swap(usdc.address, myr.address, amt)
+                out = vault.swap_exact_in(usdc.address, myr.address, amt, net_out, trader, deadline, sender=trader)
+            else:
+                amt = rng.randint(40, 8_000) * 10**18
+                net_out, _, _ = vault.quote_swap(myr.address, usdc.address, amt)
+                out = vault.swap_exact_in(myr.address, usdc.address, amt, net_out, trader, deadline, sender=trader)
+            assert out == net_out and out > 0
+            swaps_ok += 1
+        elif action < 0.75:
+            # M-of-N Oracle fuzz: valid <=3% update vs >6% deviation attack vs unauthorized oracle
+            cur_p = vault.price_usd_e8(myr.address)
+            if rng.random() < 0.5:
+                delta_bps = rng.randint(-200, 200)
+                new_p = max(15_000_000, min(35_000_000, (cur_p * (10000 + delta_bps)) // 10000))
+                oracles = [o1, o2, o3]
+                rng.shuffle(oracles)
+                c1 = vault.submit_oracle_price(myr.address, round_id, new_p, sender=oracles[0])
+                assert c1 is False
+                # Duplicate vote by same oracle MUST revert
+                with boa.reverts():
+                    vault.submit_oracle_price(myr.address, round_id, new_p, sender=oracles[0])
+                c2 = vault.submit_oracle_price(myr.address, round_id, new_p, sender=oracles[1])
+                assert c2 is True and vault.price_usd_e8(myr.address) == new_p
+                round_id += 1
+                oracle_ok += 1
+            else:
+                if rng.random() < 0.5:
+                    # Unauthorized oracle attack
+                    with boa.reverts():
+                        vault.submit_oracle_price(myr.address, round_id, cur_p, sender=attacker)
+                else:
+                    # >5% deviation breaker attack
+                    bad_p = (cur_p * 112) // 100
+                    with boa.reverts():
+                        vault.submit_oracle_price(myr.address, round_id, bad_p, sender=o1)
+                attacks_blocked += 1
+        else:
+            # LP deposit / withdraw fuzz (including guaranteed withdrawal while paused!)
+            actor = lp2 if rng.random() < 0.6 else lp1
+            tok = usdc if rng.random() < 0.5 else myr
+            unit = 10**6 if tok == usdc else 10**18
+            cur_shares = vault.lp_shares(tok.address, actor)
+            if cur_shares > 1_000 * unit and rng.random() < 0.5:
+                burn_sh = rng.randint(10, 500) * unit
+                burn_sh = min(burn_sh, cur_shares // 4)
+                paused_test = (i % 17 == 0)
+                if paused_test:
+                    vault.set_global_paused(True, sender=gov)
+                got = vault.withdraw_liquidity(tok.address, burn_sh, 1, sender=actor)
+                assert got > 0
+                if paused_test:
+                    vault.set_global_paused(False, sender=gov)
+            else:
+                dep = rng.randint(100, 2_000) * unit
+                minted = vault.deposit_liquidity(tok.address, dep, sender=actor)
+                assert minted > 0
+            lp_ops += 1
+
+        # Strict accounting & solvency invariants on EVERY iteration!
+        assert usdc.balanceOf(vault.address) >= vault.token_reserves(usdc.address) + vault.treasury_fees(usdc.address)
+        assert myr.balanceOf(vault.address) >= vault.token_reserves(myr.address) + vault.treasury_fees(myr.address)
+        assert vault.lp_shares(usdc.address, lp1) + vault.lp_shares(usdc.address, lp2) == vault.total_lp_shares(usdc.address)
+        assert vault.lp_shares(myr.address, lp1) + vault.lp_shares(myr.address, lp2) == vault.total_lp_shares(myr.address)
+
+    assert swaps_ok + oracle_ok + attacks_blocked + lp_ops == 1_000
+    print(
+        f"\n  [MULTI-CURRENCY VAULT 1K FUZZ] swaps={swaps_ok} | oracle_quorum={oracle_ok} "
+        f"| attacks_blocked={attacks_blocked} | lp_ops={lp_ops} | SOLVENCY_INVARIANT=OK"
+    )
+
+
+def test_warga_bridge_vault_v22_500_iteration_invariant_fuzz():
+    """WargaBridgeVault.vy v2.2: 500-iteration fuzz of M-of-N multi-relayer, optimistic challenge, veto & conservation."""
+    gov = boa.env.generate_address("brf_gov")
+    guardian = boa.env.generate_address("brf_guardian")
+    r1 = boa.env.generate_address("brf_r1")
+    r2 = boa.env.generate_address("brf_r2")
+    r3 = boa.env.generate_address("brf_r3")
+    treasury = boa.env.generate_address("brf_treasury")
+    user = boa.env.generate_address("brf_user")
+    attacker = boa.env.generate_address("brf_att")
+
+    with boa.env.prank(gov):
+        usdc = boa.load(
+            f"{CONTRACTS_DIR}/WargaRegionalToken.vy",
+            "Warga USD Coin", "USDC", "US", 6,
+            "https://warganetwork.org/assets/tokens/usdc.png",
+            "https://warganetwork.org/assets/tokens/usdc.png",
+            0, gov, user, 100_000_000 * 10**6,
+        )
+        bridge = boa.load(
+            f"{CONTRACTS_DIR}/WargaBridgeVault.vy",
+            gov, guardian, treasury, [r1, r2, r3], 2, 1800
+        )
+        bridge.configure_bridge_token(usdc.address, True, 50_000_000 * 10**6, 5_000 * 10**6)
+
+    usdc.approve(bridge.address, 10**30, sender=user)
+    rng = random.Random(20261204)
+    pqc_hash = hashlib.sha256(b"ML-DSA-65-FUZZ-BRIDGE").digest()
+
+    total_locked = 0
+    total_released_net = 0
+    total_fees = 0
+    small_ok = large_ok = vetoed_ok = attacks_blocked = 0
+
+    for i in range(500):
+        mode = rng.random()
+        if mode < 0.45:
+            # Small release (< 5,000 USDC): 2-of-3 quorum executes immediately + replay blocked forever
+            amt = rng.randint(100, 4_500) * 10**6
+            dep_id = bridge.lock_for_bridge(usdc.address, amt, 42161, user, sender=user)
+            total_locked += amt
+            rels = [r1, r2, r3]
+            rng.shuffle(rels)
+            assert bridge.attest_release(dep_id, usdc.address, user, amt, 42161, pqc_hash, sender=rels[0]) is False
+            # Duplicate attestation by same relayer MUST revert
+            with boa.reverts():
+                bridge.attest_release(dep_id, usdc.address, user, amt, 42161, pqc_hash, sender=rels[0])
+            assert bridge.attest_release(dep_id, usdc.address, user, amt, 42161, pqc_hash, sender=rels[1]) is True
+            # Replay MUST revert
+            with boa.reverts():
+                bridge.attest_release(dep_id, usdc.address, user, amt, 42161, pqc_hash, sender=rels[2])
+            fee = (amt * 10) // 10000
+            total_fees += fee
+            total_released_net += (amt - fee)
+            small_ok += 1
+        elif mode < 0.70:
+            # Large release (>= 5,000 USDC): optimistic challenge window enforced!
+            amt = rng.randint(5_000, 12_000) * 10**6
+            dep_id = bridge.lock_for_bridge(usdc.address, amt, 42161, user, sender=user)
+            total_locked += amt
+            bridge.attest_release(dep_id, usdc.address, user, amt, 42161, pqc_hash, sender=r1)
+            assert bridge.attest_release(dep_id, usdc.address, user, amt, 42161, pqc_hash, sender=r2) is False
+            with boa.reverts("Challenge window active"):
+                bridge.finalize_release(dep_id)
+            if rng.random() < 0.35:
+                # Guardian veto blocks fraudulent release permanently!
+                bridge.veto_release(dep_id, "Fuzz fraud veto", sender=guardian)
+                boa.env.time_travel(seconds=1801)
+                with boa.reverts("Release vetoed"):
+                    bridge.finalize_release(dep_id)
+                vetoed_ok += 1
+            else:
+                boa.env.time_travel(seconds=1801)
+                bridge.finalize_release(dep_id)
+                fee = (amt * 10) // 10000
+                total_fees += fee
+                total_released_net += (amt - fee)
+                large_ok += 1
+        else:
+            # Adversarial unauthorized relayer / unauthorized guardian veto attempt
+            fake_id = hashlib.sha256(f"fake-{i}".encode()).digest()
+            with boa.reverts():
+                bridge.attest_release(fake_id, usdc.address, attacker, 1_000 * 10**6, 42161, pqc_hash, sender=attacker)
+            attacks_blocked += 1
+
+        # Strict bridge token conservation invariant on EVERY iteration!
+        assert usdc.balanceOf(bridge.address) + total_released_net + total_fees == total_locked
+        assert usdc.balanceOf(treasury) == total_fees
+        assert usdc.balanceOf(attacker) == 0
+
+    assert small_ok + large_ok + vetoed_ok + attacks_blocked == 500
+    print(
+        f"\n  [BRIDGE VAULT 500 FUZZ] small={small_ok} | large_challenge={large_ok} "
+        f"| guardian_veto={vetoed_ok} | attacks_blocked={attacks_blocked} | CONSERVATION=OK"
+    )
+
+
+def test_merchant_escrow_v22_500_iteration_split_and_failsafe_fuzz():
+    """MerchantEscrow.vy v2.2: 500-iteration fuzz of partial splits, 14d abandoned-dispute failsafe & zero residual lockup."""
+    buyer = boa.env.generate_address("ef_buyer")
+    merchant = boa.env.generate_address("ef_merchant")
+    operator = boa.env.generate_address("ef_op")
+    attacker = boa.env.generate_address("ef_att")
+    custodian = boa.env.generate_address("ef_cust")
+
+    with boa.env.prank(custodian):
+        idr = boa.load(f"{CONTRACTS_DIR}/IDRToken.vy", custodian, buyer, 500_000_000 * 10**18)
+        escrow = boa.load(f"{CONTRACTS_DIR}/MerchantEscrow.vy", idr.address, operator)
+
+    idr.approve(escrow.address, 10**30, sender=buyer)
+    rng = random.Random(20260412)
+    splits_ok = abandoned_ok = normal_ok = 0
+
+    for i in range(500):
+        oid = hashlib.sha256(f"ESC-FUZZ-{i}".encode()).digest()
+        amt = rng.randint(10, 5_000) * 10**18
+        b_pre = idr.balanceOf(buyer)
+        m_pre = idr.balanceOf(merchant)
+        escrow.lock_order(oid, merchant, amt, sender=buyer)
+
+        mode = rng.random()
+        if mode < 0.45:
+            # Disputed order -> partial split resolution with exact conservation & over-payout rejection
+            escrow.open_dispute(oid, "Fuzz dispute", sender=buyer)
+            ev = hashlib.sha256(f"ev-{i}".encode()).digest()
+            escrow.submit_dispute_evidence(oid, ev, sender=buyer)
+            # Pre-24h resolution MUST revert
+            with boa.reverts():
+                escrow.resolve_dispute_split(oid, amt // 2, "too early", sender=operator)
+            boa.env.time_travel(seconds=86_401)
+            # Payout > order amount MUST revert
+            with boa.reverts():
+                escrow.resolve_dispute_split(oid, amt + 1, "overflow", sender=operator)
+            # Unauthorized attacker CANNOT resolve
+            with boa.reverts():
+                escrow.resolve_dispute_split(oid, amt // 2, "hijack", sender=attacker)
+            m_payout = rng.randint(0, amt)
+            escrow.resolve_dispute_split(oid, m_payout, "fair split", sender=operator)
+            assert idr.balanceOf(merchant) - m_pre == m_payout
+            assert b_pre - idr.balanceOf(buyer) == m_payout
+            splits_ok += 1
+        elif mode < 0.80:
+            # Abandoned dispute -> 14-day permissionless buyer reclaim failsafe!
+            escrow.open_dispute(oid, "Operator silent", sender=buyer)
+            boa.env.time_travel(seconds=1_000_000)  # < 14 days (1,209,600s)
+            with boa.reverts("Dispute timeout not reached"):
+                escrow.claim_abandoned_dispute(oid, sender=buyer)
+            boa.env.time_travel(seconds=209_601)    # >= 14 days
+            escrow.claim_abandoned_dispute(oid, sender=buyer)
+            assert idr.balanceOf(buyer) == b_pre
+            assert idr.balanceOf(merchant) == m_pre
+            abandoned_ok += 1
+        else:
+            # Normal undisputed order: operator BLOCKED, buyer releases directly
+            with boa.reverts():
+                escrow.release_escrow(oid, sender=operator)
+            escrow.release_escrow(oid, sender=buyer)
+            assert idr.balanceOf(merchant) - m_pre == amt
+            normal_ok += 1
+
+        # Zero stray residual lockup in escrow after every settled order!
+        assert idr.balanceOf(escrow.address) == 0
+
+    assert splits_ok + abandoned_ok + normal_ok == 500
+    print(
+        f"\n  [ESCROW v2.2 500 FUZZ] partial_splits={splits_ok} | abandoned_14d_failsafe={abandoned_ok} "
+        f"| direct_release={normal_ok} | ZERO_LOCKUP_INVARIANT=OK"
+    )
