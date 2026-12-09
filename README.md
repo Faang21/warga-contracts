@@ -59,7 +59,7 @@ Matching the actual live Warga L1 vault ledger (Chain ID `882026`):
 
 ---
 
-## Automated Security & Invariant Fuzzing Suite (`Titanoboa 0.2.8` — `16/16 PASS`, `17,500` Fuzz Iterations)
+## Automated Security & Invariant Fuzzing Suite (`Titanoboa 0.2.8` — `18/18 PASS`, `17,500+` Fuzz Iterations)
 
 Every push and pull request is automatically compiled and tested in GitHub Actions ([`.github/workflows/titanoboa-ci.yml`](.github/workflows/titanoboa-ci.yml)) using **Vyper `0.4.3`** and **Titanoboa `0.2.8`** ([`tests/test_warga_boa_audit.py`](tests/test_warga_boa_audit.py)):
 
@@ -73,11 +73,11 @@ Every push and pull request is automatically compiled and tested in GitHub Actio
 | `ValidatorRegistry.vy` | Unit | Verifies governance-only validator registration and slashing controls |
 | `WargaRegionalToken.vy` & `WargaTokenRegistry.vy` | Unit | Verifies on-chain `logo_uri`/`flag_uri`/`token_uri()` (EIP-7572), supply cap enforcement, and 2-step governance handover |
 | `WargaSwapV3Pool.vy` AMM Fuzz | **500** | **500-iteration** swap fuzzing verifying $x \cdot y \ge k$, full ERC-20 `WRG-LP` transfer/approve/transferFrom, unpausable `remove_liquidity`, extreme slippage reverts, tiny-reserve rejection, **runtime fee-on-transfer token rejection**, and 2-step owner |
-| `WargaMultiCurrencyVault.vy` v2.2 Fuzz | **1,000** | **1,000-iteration** fuzzing of **M-of-N Multi-Oracle quorum** (single-oracle non-commit, duplicate-vote revert, `>5%` deviation breaker), bidirectional swaps, **ALWAYS-OPEN `withdraw_liquidity()` while paused**, LP share accounting, and strict per-token solvency invariant |
-| `WargaBridgeVault.vy` v2.2 Fuzz | **500** | **500-iteration** fuzzing of **M-of-N Multi-Relayer quorum**, duplicate attestation rejection, permanent anti-replay, **Optimistic Challenge Window** enforcement, **Guardian Veto** blocking fraudulent large releases, and exact locked-vs-released conservation |
+| `WargaMultiCurrencyVault.vy` v2.3 Unit + Fuzz | **1,000** | **1,000-iteration** fuzzing + `v2.3` suite covering **tolerance-bounded M-of-N Median Multi-Oracle consensus** (`<= 2%` tightest cluster spread, outlier rejection without revert), **dynamic utilization anti-drain fee** (`+0.80%` max surcharge on `>5%` reserve utilization layered on top of asymptotic price impact & `24h daily_limit`), bidirectional swaps, **ALWAYS-OPEN `withdraw_liquidity()` while paused**, and strict per-token solvency invariant |
+| `WargaBridgeVault.vy` v2.3 Unit + Fuzz | **500** | **500-iteration** fuzzing + `v2.3` suite covering **M-of-N Multi-Relayer quorum**, **1h small-release anti-smurfing velocity cap** layered with **24h cumulative `daily_release_limit`**, **Optimistic Challenge Window** + **Guardian Veto**, **2-step guardian rotation**, **48h governance timelocked unveto**, permanent anti-replay, and exact locked-vs-released conservation |
 | `WrgVault.vy` Multi-Sig Fuzz | **10,000** | **10,000-iteration** Titanoboa property-based fuzzing blocking duplicate signers, unauthorized drain attempts, sub-quorum executions, double-execution replays, and verifying exact balance conservation |
 | `QuantumGuardVault.vy` Quantum Fuzz | **5,000** | **5,000-iteration** compromised-ECDSA quantum attacker simulation + **mempool front-run `rotate_anchor()` attack rejection** + 2-step owner & pause guard |
-| **Total Automated Verification** | **17,500** | **`16 / 16` Titanoboa Suites PASS on GitHub Actions CI** |
+| **Total Automated Verification** | **17,500+** | **`18 / 18` Titanoboa Suites PASS on GitHub Actions CI (`v2.3.0`)** |
 
 ### Run Locally (`Vyper 0.4.3` + `Titanoboa 0.2.8`)
 
@@ -90,7 +90,7 @@ for f in *.vy; do
   vyper "$f" > /dev/null && echo "OK"
 done
 
-# 2. Run full Titanoboa security & 17,500-iteration invariant fuzzing suite (16/16 tests)
+# 2. Run full Titanoboa security & 17,500+-iteration invariant fuzzing suite (18/18 tests)
 pytest -v -s tests/test_warga_boa_audit.py
 ```
 
@@ -98,12 +98,12 @@ pytest -v -s tests/test_warga_boa_audit.py
 
 ## Security & Audit Status
 
-- **Automated Verification (`v2.2.0`):** Passes **Vyper `0.4.3`** compilation across all **`14/14`** contracts (`2,975` SLOC, `0` warnings), executable assembly opcode inspection (`0 SELFDESTRUCT`, `0 DELEGATECALL`), and **`16/16` Titanoboa `0.2.8`** security & **`17,500`-iteration** property-based invariant fuzzing in GitHub Actions CI.
-- **Internal Self-Assessment & Infrastructure Audit:** **[`SECURITY_AUDIT.md`](SECURITY_AUDIT.md)** (includes Lynis `81/100`, Gitleaks `0` leaks, RPC stress benchmark, and `v2.2.0` External Review Hardening log).
+- **Automated Verification (`v2.3.0`):** Passes **Vyper `0.4.3`** compilation across all **`14/14`** contracts (`0` warnings), executable assembly opcode inspection (`0 SELFDESTRUCT`, `0 DELEGATECALL`), and **`18/18` Titanoboa `0.2.8`** security & **`17,500+`-iteration** property-based invariant fuzzing in GitHub Actions CI.
+- **Internal Self-Assessment & Infrastructure Audit:** **[`SECURITY_AUDIT.md`](SECURITY_AUDIT.md)** (includes Lynis `81/100`, Gitleaks `0` leaks, RPC stress benchmark, and `v2.2.0` / `v2.3.0` External Review Hardening log).
 - **Formal Threat Model, OpSec Policy & Decentralization Roadmap:** **[`THREAT_MODEL.md`](THREAT_MODEL.md)** (complete 14-contract privilege matrix, Custodial vs Non-Custodial boundary, Oracle/Relayer/Safe 3-of-5 OpSec, and 3-phase decentralization milestones).
 - **Responsible Disclosure & Bug Bounty Policy:** **[`SECURITY.md`](SECURITY.md)**.
 
-> **Important Pre-Audit Disclosure:** These contracts **have not yet undergone an independent third-party audit**. Automated testing and internal verification do not replace external review. Codebase is frozen at `v2.2.0` (`14` contracts / `2,975` SLOC) pending independent third-party audit (including our application to the **Arbitrum Security Program**) and a parallel public **Bug Bounty** prior to **Arbitrum One** mainnet deployment.
+> **Important Pre-Audit Disclosure:** These contracts **have not yet undergone an independent third-party audit**. Automated testing and internal verification do not replace external review. Codebase is frozen at `v2.3.0` (`14` contracts, `18/18` Titanoboa CI PASS) pending independent third-party audit (including our application to the **Arbitrum Security Program**) and a parallel public **Bug Bounty** prior to **Arbitrum One** mainnet deployment.
 
 ---
 
@@ -114,7 +114,7 @@ pytest -v -s tests/test_warga_boa_audit.py
 - **Security & Audit Scope**: https://warganetwork.org/audit
 - **Live Explorer**: https://warganetwork.org/explorer
 - **Live Consumer Super-App**: https://umkmrumahan.com
-- **Official JavaScript/TypeScript SDK**: https://github.com/Faang21/warga-sdk (`@warganetwork/sdk@1.5.1`)
+- **Official JavaScript/TypeScript SDK**: https://github.com/Faang21/warga-sdk (`@warganetwork/sdk@1.5.2`)
 
 ## License
 
