@@ -1,7 +1,7 @@
 # Security Policy & Responsible Disclosure
 
 **Entity:** PT UMKM RUMAHAN DIGITAL — Warga Network Layer-1 (`Chain ID 882026`)  
-**Audit-Freeze Target:** `v2.2.0` (`14` Vyper `0.4.3` contracts, `2,975` SLOC)
+**Current Hardening Release:** `v2.3.0` (`14` Vyper `0.4.3` contracts)
 
 ---
 
@@ -9,8 +9,8 @@
 
 | Repository | Scope | Current Version | Audit Status |
 | :--- | :--- | :---: | :--- |
-| `Faang21/warga-contracts` | **14 Vyper `0.4.3` smart contracts** (`MerchantEscrow.vy`, `WargaCoin.vy`, `WrgVault.vy`, `QuantumGuardVault.vy`, `MerchantKYCBadgeNFT.vy`, `WargaSwapV3Pool.vy`, `ValidatorRegistry.vy`, `WargaMultiCurrencyVault.vy`, `WargaBridgeVault.vy`, `WargaRegionalToken.vy`, `WargaTokenRegistry.vy`, `IDRToken.vy`, `USDTToken.vy`, `JPYToken.vy`) | **`v2.2.0`** *(Audit-Freeze)* | Pre-External Audit (`16/16` Titanoboa CI, `17,500` fuzz iterations) |
-| `Faang21/warga-sdk` | `@warganetwork/sdk` zero-dependency browser-native ESM + CJS client & 14 verified ABIs | **`v1.5.1`** | Active (`17/17` unit tests PASS) |
+| `Faang21/warga-contracts` | **14 Vyper `0.4.3` smart contracts** (`MerchantEscrow.vy`, `WargaCoin.vy`, `WrgVault.vy`, `QuantumGuardVault.vy`, `MerchantKYCBadgeNFT.vy`, `WargaSwapV3Pool.vy`, `ValidatorRegistry.vy`, `WargaMultiCurrencyVault.vy`, `WargaBridgeVault.vy`, `WargaRegionalToken.vy`, `WargaTokenRegistry.vy`, `IDRToken.vy`, `USDTToken.vy`, `JPYToken.vy`) | **`v2.3.0`** | Baseline `v2.2.0` (`16/16` Titanoboa CI, `17,500` fuzz iterations) + `v2.3.0` hardening tests |
+| `Faang21/warga-sdk` | `@warganetwork/sdk` zero-dependency browser-native ESM + CJS client & 14 verified ABIs | **`v1.5.2`** | Active (Node ESM + CJS parity tests + offline tokenlist fallback & expanded drainer detection) |
 
 ---
 
@@ -29,11 +29,11 @@ We acknowledge private reports within **24 hours** and provide an initial triage
 
 ---
 
-## 3. Core Hardening Guarantees (`v2.2.0`) & Operational Security
+## 3. Core Hardening Guarantees (`v2.3.0`) & Operational Security
 
 - **Trust-Minimized Escrow (`MerchantEscrow.vy` v2.2):** Operator **cannot** release or refund normal undisputed orders. Operator intervention is restricted strictly to disputed orders after a mandatory **24-hour timelock** (`resolve_dispute` / `resolve_dispute_split` with on-chain `submit_dispute_evidence` hashes). If an operator disappears or fails to act, the buyer can permissionlessly reclaim **100% of locked funds** after **14 days** via `claim_abandoned_dispute()`.
-- **Multi-Oracle Swap Vault (`WargaMultiCurrencyVault.vy` v2.2):** Price updates require an on-chain **M-of-N Multi-Oracle Consensus Quorum** (`submit_oracle_price`) bounded by a `5%` deviation circuit breaker and freshness window. LP withdrawals (`withdraw_liquidity`) remain **ALWAYS OPEN** even if the vault is globally paused.
-- **Multi-Relayer Bridge (`WargaBridgeVault.vy` v2.2):** Cross-chain releases require an on-chain **M-of-N Multi-Relayer Quorum** (`attest_release`). Releases at or above `large_release_threshold` enter a mandatory **Optimistic Challenge Window** during which an independent `guardian` can permanently halt fraudulent releases via `veto_release()`.
+- **Multi-Oracle Swap Vault (`WargaMultiCurrencyVault.vy` v2.3):** Price updates use a **tolerance-bounded M-of-N Median Consensus Quorum** (`submit_oracle_price` within `2.00%` tightest cluster spread) bounded by a `5%` deviation circuit breaker and freshness window — eliminating multi-oracle liveness deadlocks on minor feed rounding differences while discarding rogue outliers. Swaps consuming `>5%` of segregated reserves pay a **dynamic utilization surcharge** (up to `+0.80%`) straight to LPs to deter latency arbitrage and single-currency draining. LP withdrawals (`withdraw_liquidity`) remain **ALWAYS OPEN** even if the vault is globally paused.
+- **Multi-Relayer Bridge (`WargaBridgeVault.vy` v2.3):** Cross-chain releases require an on-chain **M-of-N Multi-Relayer Quorum** (`attest_release`). Large releases (`>= large_release_threshold`) AND bursts exceeding the configurable **1-hour anti-smurfing velocity cap** (`small_velocity_limit`) automatically enter the **Optimistic Challenge Window** where the `guardian` can halt fraudulent releases (`veto_release`). To eliminate single-guardian censorship risk, governance supports **2-step guardian rotation** (`propose_guardian` / `accept_guardian`) and a **48-hour timelocked unveto** (`queue_unveto` / `execute_unveto`).
 - **Safe 3-of-5 & Key Isolation Policy:** Prior to handling significant TVL or launching on **Arbitrum One**, all privileged roles (`governance_multisig`, `operator`, `guardian`, `custodian`) are required to migrate to hardware-backed **Safe 3-of-5 Multisigs**, with distinct independent keyholders operating oracle and relayer quorum signers.
 - **Custodial Boundary Disclosure:** `IDRToken.vy`, `USDTToken.vy`, `JPYToken.vy`, and `WargaRegionalToken.vy` are explicitly **custodial 1:1 fiat-backed wrappers** protected by rolling 24-hour mint caps. On **Arbitrum One** mainnet, native canonical USDC/USDT replaces custodial USD wrappers.
 

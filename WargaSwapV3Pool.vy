@@ -10,6 +10,8 @@
         remove_liquidity ALWAYS open), 2-step ownership, and stray-token recovery.
 @dev File retained as WargaSwapV3Pool.vy for backwards link compatibility; implements a
      battle-tested Uniswap-V2 style constant-product x * y = k invariant (not Uniswap V3 ticks).
+     Constant-product x * y = k is intentional for volatile token pairs (e.g., WRG/USDT, WRG/IDR);
+     pegged FX/regional swaps route through WargaMultiCurrencyVault.vy's oracle-referenced curve.
      Fee formula: amount_out = (amount_in * 9970 * reserve_out) // (reserve_in * 10000 + amount_in * 9970).
      Explicitly rejects fee-on-transfer or rebasing tokens via strict balance delta assertions.
 """

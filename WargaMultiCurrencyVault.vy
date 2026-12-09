@@ -1,13 +1,15 @@
 # pragma version ^0.4.3
 """
-@title Warga Network Unified Autonomous Multi-Currency Swap Vault v2.2 (M-of-N Multi-Oracle + LP Shares + QuantumGuard)
+@title Warga Network Unified Autonomous Multi-Currency Swap Vault v2.3 (Tolerance-Bounded Median Multi-Oracle + Dynamic Utilization Anti-Drain Fee + QuantumGuard)
 @license MIT
 @notice Single unified, non-custodial, zero-private-key Layer-1 Vault managing segregated reserves across
         all 13 Warga Network currencies (WRG, IDR, USDT, USDC, JPY, MYR, THB, SGD, AUD, VND, KHR, BND, PHP).
-@dev v2.2 Hardening (addressing external technical review):
-     - True on-chain M-of-N Multi-Oracle Consensus Quorum (`submit_oracle_price`) — eliminates single-oracle SPOF!
-     - Proper ERC-4626-style proportional LP share accounting (`deposit_liquidity` + ALWAYS-OPEN `withdraw_liquidity`)
-       where the 0.20% LP fee accrues automatically inside `token_reserves[token]` for LP providers.
+@dev v2.3 Security Hardening (addressing external Arbitrum/YZi/OJK technical audit):
+     - Tolerance-bounded M-of-N Median Multi-Oracle Consensus (`submit_oracle_price`) — eliminates multi-oracle
+       liveness deadlocks on minor feed rounding variance (<= 2.00% cluster spread) while rejecting rogue outliers.
+     - Dynamic Utilization-Based Anti-Drain Swap Fee — base 0.30% fee scales up to +0.80% surcharge when a single
+       swap drains >5.00% of segregated `reserve_out`, routing surcharge 100% to LPs to deter latency arbitrage.
+     - Proper ERC-4626-style proportional LP share accounting (`deposit_liquidity` + ALWAYS-OPEN `withdraw_liquidity`).
      - Segregated per-token accounting + 24h outflow circuit breaker + staleness & 5% deviation guard.
      - Post-Quantum 2-phase commit-reveal (`commit_quantum_swap` -> `reveal_and_swap`) + `renounce_governance()`.
 """
@@ -89,6 +91,9 @@ TREASURY_SHARE_BPS: public(constant(uint256)) = 5 # 0.05% treasury fee
 BURN_SHARE_BPS: public(constant(uint256)) = 5    # 0.05% auto-burn share
 BPS_DENOM: public(constant(uint256)) = 10000
 MAX_PRICE_AGE_CAP: public(constant(uint256)) = 3600
+MAX_ORACLE_SPREAD_BPS: public(constant(uint256)) = 200        # 2.00% max cluster spread across M-of-N quorum
+UTILIZATION_THRESHOLD_BPS: public(constant(uint256)) = 500    # 5.00% reserve utilization triggers progressive fee
+MAX_UTILIZATION_SURCHARGE_BPS: public(constant(uint256)) = 80 # Up to +0.80% extra LP anti-drain protection fee
 
 governance: public(address)
 pending_governance: public(address)
@@ -112,12 +117,12 @@ treasury_fees: public(HashMap[address, uint256])
 lp_shares: public(HashMap[address, HashMap[address, uint256]])
 total_lp_shares: public(HashMap[address, uint256])
 
-# Per-token oracle USD price scaled to 1e8 + consensus round votes
+# Per-token oracle USD price scaled to 1e8 + consensus round votes & price submissions
 price_usd_e8: public(HashMap[address, uint256])
 price_updated_at: public(HashMap[address, uint256])
 latest_round_id: public(HashMap[address, uint256])
 oracle_round_voted: public(HashMap[address, HashMap[uint256, HashMap[address, bool]]])
-oracle_proposal_votes: public(HashMap[bytes32, uint256])
+oracle_round_prices: HashMap[address, HashMap[uint256, DynArray[uint256, 16]]]
 
 # Per-token 24h outflow circuit breaker
 daily_limit: public(HashMap[address, uint256])
@@ -185,8 +190,9 @@ def configure_token(
 @external
 def submit_oracle_price(_token: address, _round_id: uint256, _new_price_usd_e8: uint256) -> bool:
     """
-    @notice M-of-N Multi-Oracle price consensus with 5% anti-manipulation deviation circuit breaker.
-            Price updates ONLY commit once >= oracle_threshold distinct oracles agree on the exact price.
+    @notice Tolerance-bounded M-of-N Multi-Oracle Median Consensus with 5% anti-manipulation breaker.
+            Eliminates liveness deadlock when honest feeds differ slightly (<= 2.00% cluster spread),
+            while ignoring single-oracle outlier submissions beyond spread tolerance.
     """
     assert self.is_oracle[msg.sender], "Only authorized oracle"
     assert self.token_supported[_token], "Unsupported token"
@@ -200,30 +206,77 @@ def submit_oracle_price(_token: address, _round_id: uint256, _new_price_usd_e8: 
         assert (diff * BPS_DENOM) <= (old_price * self.max_deviation_bps), "Oracle deviation breaker triggered"
 
     self.oracle_round_voted[_token][_round_id][msg.sender] = True
-    prop_key: bytes32 = keccak256(abi_encode(_token, _round_id, _new_price_usd_e8))
-    self.oracle_proposal_votes[prop_key] += 1
-    votes: uint256 = self.oracle_proposal_votes[prop_key]
+    self.oracle_round_prices[_token][_round_id].append(_new_price_usd_e8)
+    count: uint256 = len(self.oracle_round_prices[_token][_round_id])
 
     log OraclePriceSubmitted(
         token=_token,
         oracle=msg.sender,
         round_id=_round_id,
         price_usd_e8=_new_price_usd_e8,
-        votes=votes,
+        votes=count,
     )
 
-    if votes >= self.oracle_threshold:
-        self.latest_round_id[_token] = _round_id
-        self.price_usd_e8[_token] = _new_price_usd_e8
-        self.price_updated_at[_token] = block.timestamp
-        log OraclePriceCommitted(
-            token=_token,
-            round_id=_round_id,
-            price_usd_e8=_new_price_usd_e8,
-            timestamp=block.timestamp,
-        )
-        return True
-    return False
+    k: uint256 = self.oracle_threshold
+    if count < k:
+        return False
+
+    # Copy storage DynArray to memory and sort ascending (static bounded <= 16 oracles)
+    sorted_p: uint256[16] = empty(uint256[16])
+    for i: uint256 in range(16):
+        if i >= count:
+            break
+        sorted_p[i] = self.oracle_round_prices[_token][_round_id][i]
+
+    for i: uint256 in range(16):
+        if i + 1 >= count:
+            break
+        for j: uint256 in range(16):
+            if j <= i:
+                continue
+            if j >= count:
+                break
+            if sorted_p[j] < sorted_p[i]:
+                tmp: uint256 = sorted_p[i]
+                sorted_p[i] = sorted_p[j]
+                sorted_p[j] = tmp
+
+    # Locate tightest contiguous cluster of size k within MAX_ORACLE_SPREAD_BPS
+    found: bool = False
+    best_idx: uint256 = 0
+    best_spread: uint256 = max_value(uint256)
+    for i: uint256 in range(16):
+        if i + k > count:
+            break
+        w_min: uint256 = sorted_p[i]
+        w_max: uint256 = sorted_p[i + k - 1]
+        spread: uint256 = w_max - w_min
+        if (spread * BPS_DENOM) <= (w_min * MAX_ORACLE_SPREAD_BPS):
+            if not found or spread < best_spread:
+                found = True
+                best_spread = spread
+                best_idx = i
+
+    if not found:
+        return False
+
+    median_price: uint256 = 0
+    mid: uint256 = best_idx + (k // 2)
+    if k % 2 == 1:
+        median_price = sorted_p[mid]
+    else:
+        median_price = (sorted_p[mid - 1] + sorted_p[mid]) // 2
+
+    self.latest_round_id[_token] = _round_id
+    self.price_usd_e8[_token] = median_price
+    self.price_updated_at[_token] = block.timestamp
+    log OraclePriceCommitted(
+        token=_token,
+        round_id=_round_id,
+        price_usd_e8=median_price,
+        timestamp=block.timestamp,
+    )
+    return True
 
 
 @external
@@ -327,7 +380,17 @@ def _quote_swap(_token_in: address, _token_out: address, _amount_in: uint256) ->
     # Constant-product AMM price impact dampening
     impact_adjusted: uint256 = (raw_out * reserve_out) // (reserve_out + raw_out)
 
-    fee_total: uint256 = (impact_adjusted * FEE_BPS) // BPS_DENOM
+    # Dynamic utilization anti-drain fee: base 0.30% scales up to +0.80% when swap > 5% of reserve_out.
+    # Extra surcharge stays inside token_reserves[_token_out] for LPs to deter latency arbitrage & draining.
+    util_bps: uint256 = (impact_adjusted * BPS_DENOM) // reserve_out
+    surcharge_bps: uint256 = 0
+    if util_bps > UTILIZATION_THRESHOLD_BPS:
+        excess_bps: uint256 = util_bps - UTILIZATION_THRESHOLD_BPS
+        raw_surcharge: uint256 = (excess_bps * MAX_UTILIZATION_SURCHARGE_BPS) // (BPS_DENOM - UTILIZATION_THRESHOLD_BPS)
+        surcharge_bps = min(raw_surcharge, MAX_UTILIZATION_SURCHARGE_BPS)
+
+    effective_fee_bps: uint256 = FEE_BPS + surcharge_bps
+    fee_total: uint256 = (impact_adjusted * effective_fee_bps) // BPS_DENOM
     treasury_amt: uint256 = (impact_adjusted * TREASURY_SHARE_BPS) // BPS_DENOM
     burn_amt: uint256 = (impact_adjusted * BURN_SHARE_BPS) // BPS_DENOM
     net_out: uint256 = impact_adjusted - fee_total

@@ -73,7 +73,9 @@ All smart contract tests are open-source in [`tests/test_warga_boa_audit.py`](te
 15. **`test_warga_bridge_vault_v22_500_iteration_invariant_fuzz`**: Executes **500 randomized iterations** (`217` small M-of-N releases, `88` large optimistic-challenge releases, `44` Guardian vetoes halting fraudulent releases, `151` unauthorized attacks blocked) verifying exact locked-vs-released conservation and `0` attacker balance.
 16. **`test_merchant_escrow_v22_500_iteration_split_and_failsafe_fuzz`**: Executes **500 randomized iterations** (`224` randomized partial splits, `179` 14-day abandoned-dispute failsafe reclaims, `97` direct buyer releases) verifying exact payout conservation and `0` residual token lockup on every settled order.
 
-> **Tooling Transparency Note (`Slither`):** `slither 0.11.6`'s `crytic-compile` Vyper parser currently raises `AttributeError` on Vyper `0.4.3`'s updated JSON `sourceMap` structure. Automated contract verification therefore relies on the Vyper `0.4.3` compiler, assembly opcode inspection, and the `16/16` (`17,500`-iteration) Titanoboa `0.2.8` invariant fuzzing suite.
+> **Tooling Transparency Note (`Slither`):** `slither 0.11.6`'s `crytic-compile` Vyper parser currently raises `AttributeError` on Vyper `0.4.3`'s updated JSON `sourceMap` structure. Automated contract verification therefore relies on the Vyper `0.4.3` compiler, assembly opcode inspection, and the Titanoboa `0.2.8` invariant fuzzing suite.
+>
+> **v2.3.0 Security Hardening Addendum:** Two additional test suites (`test_warga_multi_currency_vault_v23_median_oracle_and_utilization_surcharge` and `test_warga_bridge_vault_v23_anti_smurfing_velocity_and_timelocked_unveto`) have been added in `tests/test_warga_boa_audit.py` to cover tolerance-bounded M-of-N median oracle consensus, dynamic utilization anti-drain surcharges, 1h anti-smurfing bridge velocity caps, 2-step guardian rotation, and 48h timelocked governance unveto (verified in GitHub Actions `titanoboa-ci.yml` on push).
 
 ---
 
