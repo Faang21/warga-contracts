@@ -1,4 +1,4 @@
-# Warga Network — Smart Contract Suite (Vyper 0.4.3 — `v2.2.0` Audit-Freeze)
+# Warga Network — Smart Contract Suite (Vyper 0.4.3 — `v2.3.0`)
 
 [![Titanoboa & Vyper 0.4.3 Audit CI](https://github.com/Faang21/warga-contracts/actions/workflows/titanoboa-ci.yml/badge.svg)](https://github.com/Faang21/warga-contracts/actions/workflows/titanoboa-ci.yml)
 
@@ -8,7 +8,7 @@ All **14 contracts** are written in **Vyper `0.4.3`** (`# pragma version ^0.4.3`
 
 ---
 
-## Contract Inventory & Exact Audit Scope (`v2.2.0` — Audit-Freeze)
+## Contract Inventory & Exact Audit Scope (`v2.3.0`)
 
 | File | Category | Description | Exact SLOC |
 | :--- | :---: | :--- | ---: |
@@ -26,10 +26,10 @@ All **14 contracts** are written in **Vyper `0.4.3`** (`# pragma version ^0.4.3`
 | `USDTToken.vy` | **Custodial** | Regulated custodial USD settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover *(native canonical USDC/USDT used on Arbitrum One)* | 150 |
 | `JPYToken.vy` | **Custodial** | Regulated custodial JPY settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover | 150 |
 | `WargaRegionalToken.vy` | **Custodial** | Parameterized custodial settlement ERC-20 for regional marketplace corridors (`USDC`, `MYR`, `THB`, `SGD`, `AUD`, `VND`, `KHR`, `BND`, `PHP`) with on-chain `logo_uri`, `flag_uri`, `country_code`, `token_uri()` (EIP-7572), supply cap & 2-step custodian | 189 |
-| **Total** | **14 Contracts** | **14 Vyper `0.4.3` Contracts (`v2.2.0` — `0` Warnings, `0` Dangerous Opcodes, `16/16` Titanoboa Tests, `17,500` Fuzz Iterations)** | **2,975 SLOC** |
+| **Total** | **14 Contracts** | **14 Vyper `0.4.3` Contracts (`v2.3.0` — `v2.2.0` baseline `0` Warnings, `0` Dangerous Opcodes, `17,500` Fuzz Iterations + `v2.3.0` Median Oracle & Bridge Anti-Smurfing Suites)** | **2,975+ SLOC** |
 
 > **Canonical Token List (`tokenlist.json`):** Standard EIP/Uniswap TokenList with `logoURI` & `flagURI` for all 13 verified L1 tokens live at `https://warganetwork.org/tokenlist.json`.  
-> **Official Client SDK:** `@warganetwork/sdk@1.5.1` (`npm install @warganetwork/sdk` — zero-dependency ESM + CJS with all 14 verified ABIs & live Chain ID `882026` addresses).
+> **Official Client SDK:** `@warganetwork/sdk@1.5.2` (`npm install @warganetwork/sdk` — zero-dependency ESM + CJS with all 14 verified ABIs, pinned `VERIFIED_TOKEN_LIST`, & live Chain ID `882026` addresses).
 
 ---
 

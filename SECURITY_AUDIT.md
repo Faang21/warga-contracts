@@ -1,10 +1,10 @@
-# Security Self-Assessment & Technical Audit Evidence (`v2.2.0`)
+# Security Self-Assessment & Technical Audit Evidence (`v2.3.0`)
 
 [![Titanoboa & Vyper 0.4.3 Audit CI](https://github.com/Faang21/warga-contracts/actions/workflows/titanoboa-ci.yml/badge.svg)](https://github.com/Faang21/warga-contracts/actions/workflows/titanoboa-ci.yml)
 
 **Entity:** PT UMKM RUMAHAN DIGITAL  
-**Ecosystem Scope:** Warga Network L1 (`Chain ID 882026`), `warga-contracts` (`v2.2.0` Audit-Freeze), `warga-sdk` (`v1.5.1`) & UMKM Rumahan Platform  
-**Assessment Date:** December 3, 2026 *(Updated December 4, 2026 for `v2.2.0` External Review Hardening)*  
+**Ecosystem Scope:** Warga Network L1 (`Chain ID 882026`), `warga-contracts` (`v2.3.0`), `warga-sdk` (`v1.5.2`) & UMKM Rumahan Platform  
+**Assessment Date:** December 3, 2026 *(Updated December 9, 2026 for `v2.3.0` External Review Hardening)*  
 **Regulatory Reference:** PSE Lingkup Privat Komdigi (`PB UMKU 280826003794100010002`) | POJK No. 3 Tahun 2024 & SEOJK No. 5/SEOJK.07/2024 | UU No. 27 Tahun 2022 (Personal Data Protection / UU PDP)  
 **Assessment Type:** Internal Empirical Technical Audit & Continuous Automated Verification *(explicitly NOT a substitute for an independent third-party audit)*
 
@@ -12,7 +12,7 @@
 
 ---
 
-## 1. Executive Summary (`v2.2.0` Audit-Freeze)
+## 1. Executive Summary (`v2.2.0` Baseline + `v2.3.0` Hardening)
 
 | Audit Domain | Tooling / Standard | Verified Result | Status |
 | :--- | :--- | :--- | :---: |

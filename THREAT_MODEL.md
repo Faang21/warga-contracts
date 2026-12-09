@@ -1,8 +1,8 @@
-# Formal Threat Model, OpSec Policy & Decentralization Roadmap (`v2.2.0`)
+# Formal Threat Model, OpSec Policy & Decentralization Roadmap (`v2.3.0`)
 
-**Repository:** `Faang21/warga-contracts` (`v2.2.0` — Audit-Freeze)  
+**Repository:** `Faang21/warga-contracts` (`v2.3.0`)  
 **Entity:** PT UMKM RUMAHAN DIGITAL  
-**Compiler & Suite:** Vyper `0.4.3+commit.bff19ea2` (`14` contracts, `2,975` SLOC, zero external dependencies)
+**Compiler & Suite:** Vyper `0.4.3+commit.bff19ea2` (`14` contracts, `v2.2.0` baseline `2,975` SLOC + `v2.3.0` hardening, zero external dependencies)
 
 ---
 
