@@ -1110,3 +1110,143 @@ def test_merchant_escrow_v22_500_iteration_split_and_failsafe_fuzz():
         f"\n  [ESCROW v2.2 500 FUZZ] partial_splits={splits_ok} | abandoned_14d_failsafe={abandoned_ok} "
         f"| direct_release={normal_ok} | ZERO_LOCKUP_INVARIANT=OK"
     )
+
+
+def test_warga_multi_currency_vault_v23_median_oracle_and_utilization_surcharge():
+    """WargaMultiCurrencyVault.vy v2.3: Tolerance-bounded M-of-N median oracle + outlier filtering + dynamic utilization fee."""
+    gov = boa.env.generate_address("mcv23_gov")
+    o1 = boa.env.generate_address("mcv23_o1")
+    o2 = boa.env.generate_address("mcv23_o2")
+    o3 = boa.env.generate_address("mcv23_o3")
+    treasury = boa.env.generate_address("mcv23_treasury")
+    lp = boa.env.generate_address("mcv23_lp")
+    trader = boa.env.generate_address("mcv23_trader")
+
+    with boa.env.prank(gov):
+        usdc = boa.load(
+            f"{CONTRACTS_DIR}/WargaRegionalToken.vy",
+            "Warga USD Coin", "USDC", "US", 6,
+            "https://warganetwork.org/assets/tokens/usdc.png",
+            "https://warganetwork.org/assets/tokens/usdc.png",
+            0, gov, lp, 2_000_000 * 10**6,
+        )
+        myr = boa.load(
+            f"{CONTRACTS_DIR}/WargaRegionalToken.vy",
+            "Warga Ringgit", "MYR", "MY", 18,
+            "https://warganetwork.org/assets/tokens/myr.png",
+            "https://warganetwork.org/assets/tokens/myr.png",
+            0, gov, lp, 2_000_000 * 10**18,
+        )
+        usdc.mint(trader, 500_000 * 10**6)
+        vault = boa.load(
+            f"{CONTRACTS_DIR}/WargaMultiCurrencyVault.vy",
+            gov, [o1, o2, o3], 2, treasury, 600, 500
+        )
+        vault.configure_token(usdc.address, 6, 100_000_000, 1_000_000 * 10**6)
+        vault.configure_token(myr.address, 18, 25_000_000, 2_000_000 * 10**18)
+
+    with boa.env.prank(lp):
+        usdc.approve(vault.address, 1_000_000 * 10**6)
+        myr.approve(vault.address, 400_000 * 10**18)
+        vault.deposit_liquidity(usdc.address, 1_000_000 * 10**6)
+        vault.deposit_liquidity(myr.address, 400_000 * 10**18)
+
+    # 1. Minor feed rounding jitter (0.20% apart <= 2.00% spread) commits exact median without deadlock!
+    assert vault.submit_oracle_price(myr.address, 1, 25_000_000, sender=o1) is False
+    assert vault.submit_oracle_price(myr.address, 1, 25_050_000, sender=o2) is True
+    assert vault.price_usd_e8(myr.address) == 25_025_000
+
+    # 2. Rogue outlier within 5% breaker (+4.7% vs honest) cannot corrupt or DoS round 2
+    assert vault.submit_oracle_price(myr.address, 2, 26_200_000, sender=o1) is False  # rogue high vote
+    assert vault.submit_oracle_price(myr.address, 2, 25_000_000, sender=o2) is False  # honest 1 (spread > 2% vs rogue)
+    assert vault.submit_oracle_price(myr.address, 2, 25_020_000, sender=o3) is True   # honest 2 forms tight cluster!
+    assert vault.price_usd_e8(myr.address) == 25_010_000
+
+    # 3. Dynamic utilization anti-drain fee: normal micro swap pays 0.30% vs heavy drain >5% pays surcharge!
+    small_net, small_fee, _ = vault.quote_swap(usdc.address, myr.address, 500 * 10**6)
+    large_net, large_fee, _ = vault.quote_swap(usdc.address, myr.address, 60_000 * 10**6)
+    small_eff_bps = (small_fee * 10_000) // (small_net + small_fee)
+    large_eff_bps = (large_fee * 10_000) // (large_net + large_fee)
+    assert small_eff_bps == 30 or small_eff_bps == 29
+    assert large_eff_bps > 50  # Heavy drain pays progressive anti-drain fee to LPs!
+
+
+def test_warga_bridge_vault_v23_anti_smurfing_velocity_and_timelocked_unveto():
+    """WargaBridgeVault.vy v2.3: 1h small-release anti-smurfing velocity breaker + 2-step guardian rotation + 48h unveto timelock."""
+    gov = boa.env.generate_address("br23_gov")
+    guardian = boa.env.generate_address("br23_g1")
+    new_guardian = boa.env.generate_address("br23_g2")
+    r1 = boa.env.generate_address("br23_r1")
+    r2 = boa.env.generate_address("br23_r2")
+    r3 = boa.env.generate_address("br23_r3")
+    treasury = boa.env.generate_address("br23_treasury")
+    user = boa.env.generate_address("br23_user")
+    attacker = boa.env.generate_address("br23_att")
+
+    with boa.env.prank(gov):
+        usdc = boa.load(
+            f"{CONTRACTS_DIR}/WargaRegionalToken.vy",
+            "Warga USD Coin", "USDC", "US", 6,
+            "https://warganetwork.org/assets/tokens/usdc.png",
+            "https://warganetwork.org/assets/tokens/usdc.png",
+            0, gov, user, 50_000 * 10**6,
+        )
+        bridge = boa.load(
+            f"{CONTRACTS_DIR}/WargaBridgeVault.vy",
+            gov, guardian, treasury, [r1, r2, r3], 2, 3600
+        )
+        bridge.configure_bridge_token(usdc.address, True, 50_000 * 10**6, 1_500 * 10**6)
+        bridge.configure_velocity_limit(usdc.address, 2_000 * 10**6)
+
+    with boa.env.prank(user):
+        usdc.approve(bridge.address, 50_000 * 10**6)
+        d1 = bridge.lock_for_bridge(usdc.address, 1_000 * 10**6, 882026, user)
+        d2 = bridge.lock_for_bridge(usdc.address, 1_000 * 10**6, 882026, user)
+        d3_smurf = bridge.lock_for_bridge(usdc.address, 1_000 * 10**6, 882026, user)
+        d4_after_win = bridge.lock_for_bridge(usdc.address, 1_000 * 10**6, 882026, user)
+        d5_legit_vetoed = bridge.lock_for_bridge(usdc.address, 2_000 * 10**6, 882026, user)
+
+    pqc_hash = hashlib.sha256(b"ML-DSA-65-BRIDGE-V23").digest()
+
+    # Deposits 1 & 2 (1,000 + 1,000 <= 2,000 hourly cap): execute immediately
+    bridge.attest_release(d1, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash, sender=r1)
+    assert bridge.attest_release(d1, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash, sender=r2) is True
+    bridge.attest_release(d2, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash, sender=r1)
+    assert bridge.attest_release(d2, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash, sender=r2) is True
+    assert bridge.hourly_small_released(usdc.address) == 2_000 * 10**6
+
+    # Deposit 3 (smurfing burst exceeding 2,000 USDC/hr cap!): auto-forced into Optimistic Challenge Window!
+    bridge.attest_release(d3_smurf, usdc.address, attacker, 1_000 * 10**6, 42161, pqc_hash, sender=r1)
+    assert bridge.attest_release(d3_smurf, usdc.address, attacker, 1_000 * 10**6, 42161, pqc_hash, sender=r2) is False
+    bridge.veto_release(d3_smurf, "Anti-smurfing velocity cap tripped", sender=guardian)
+    assert usdc.balanceOf(attacker) == 0
+
+    # Rolling 1h velocity window resets cleanly after 3,601s
+    boa.env.time_travel(seconds=3601)
+    bridge.attest_release(d4_after_win, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash, sender=r1)
+    assert bridge.attest_release(d4_after_win, usdc.address, user, 1_000 * 10**6, 42161, pqc_hash, sender=r2) is True
+
+    # Guardian griefing defense: compromised guardian vetoes d5; gov rotates guardian & overrides after 48h timelock
+    bridge.attest_release(d5_legit_vetoed, usdc.address, user, 2_000 * 10**6, 42161, pqc_hash, sender=r1)
+    assert bridge.attest_release(d5_legit_vetoed, usdc.address, user, 2_000 * 10**6, 42161, pqc_hash, sender=r2) is False
+    bridge.veto_release(d5_legit_vetoed, "Compromised guardian censorship", sender=guardian)
+
+    with boa.env.prank(gov):
+        bridge.propose_guardian(new_guardian)
+    bridge.accept_guardian(sender=new_guardian)
+    assert bridge.guardian() == new_guardian
+
+    with boa.env.prank(gov):
+        bridge.queue_unveto(d5_legit_vetoed)
+        with boa.reverts("Unveto timelock active"):
+            bridge.execute_unveto(d5_legit_vetoed)
+    boa.env.time_travel(seconds=172_801)
+    with boa.env.prank(gov):
+        bridge.execute_unveto(d5_legit_vetoed)
+
+    with boa.reverts("Challenge window active"):
+        bridge.finalize_release(d5_legit_vetoed)
+    boa.env.time_travel(seconds=3601)
+    user_pre = usdc.balanceOf(user)
+    bridge.finalize_release(d5_legit_vetoed)
+    assert usdc.balanceOf(user) - user_pre == 1_998 * 10**6
