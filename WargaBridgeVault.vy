@@ -2,7 +2,7 @@
 """
 @title Warga Network Autonomous Cross-Chain 1:1 Bridge Vault v2.3 (Anti-Smurfing Velocity Cap + M-of-N Multi-Relayer + Timelocked Unveto)
 @license MIT
-@notice Deployable on Arbitrum One, BNB Smart Chain, Polygon PoS, Base, Ethereum, and Warga Network L1 (882026).
+@notice Deployable on BNB Smart Chain (BSC), Ethereum, Polygon PoS, Base, and Warga Network L1 (882026).
         Locks canonical tokens (USDC, USDT, WRG) on source chain and autonomously releases exact 1:1 equivalent
         liquidity on destination chain with:
         - True on-chain M-of-N Multi-Relayer Quorum (eliminating single-relayer SPOF)

@@ -2,7 +2,7 @@
 """
 @title WargaCoin ($WRG) v2
 @license MIT
-@notice Native utility & governance ERC-20 token for Warga Network (Chain ID 882026) and Arbitrum One expansion.
+@notice Native utility & governance ERC-20 token for Warga Network (Chain ID 882026) and BNB Smart Chain (BSC) integration.
 @dev 100% Fixed Supply (1,000,000,000 WRG) minted at genesis into 4 dedicated allocation vaults.
      ZERO post-genesis mint functions exist anywhere in this contract; supply is strictly deflationary via burn().
      v2 Hardening: Emergency pause blocks transfer, transferFrom, approve, and burn; 2-step governance handover.

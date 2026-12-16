@@ -26,7 +26,7 @@
 | **Host OS Hardening** | `lynis v3.0.7` (272 tests) | Hardening Index **`81 / 100`**, **`0 Warnings`** | **PASS** |
 | **Transport & Edge Security** | Nginx + Cloudflare WAF + Headers | `TLSv1.2 / TLSv1.3` only, HSTS, `X-Frame-Options`, `nosniff`, Direct-IP HTTP `444` ghosting | **PASS** |
 | **Encrypted Off-Site Backups** | Daily Automated S3 Backup | `AES-256-CBC` (`PBKDF2`) + `SHA-256` checksums, private ACL, zero private keys | **PASS** |
-| **Independent Third-Party Audit** | External Security Firm / Arbitrum Security Program | **Pending** — Strictly required prior to Arbitrum One mainnet deployment | **PENDING** |
+| **Independent Third-Party Audit** | Independent External Security Firm | **Pending** — Strictly required prior to full BSC multi-chain settlement deployment | **PENDING** |
 
 ---
 
@@ -104,7 +104,7 @@ All smart contract tests are open-source in [`tests/test_warga_boa_audit.py`](te
 - **Transport Layer (Edge HTTPS):** Cloudflare TLS 1.3 with **NIST FIPS 203 Hybrid `X25519MLKEM768`** key exchange.
 - **Backend Digital Signatures (LIVE NIST FIPS 204 `ML-DSA-65`):** Production backend signs live attestations via audited `@noble/post-quantum` (`1,952`-byte public key, `3,309`-byte lattice signature), publicly verifiable via `/api/pqc/pubkey`, `/api/pqc/attestation`, and `/api/pqc/verify`.
 - **On-Chain Shor-Resistant Reserve Vault (`QuantumGuardVault.vy`):** Two-Phase SHA-256 Commit-Reveal (`>= 2`-block delay) enforced on both `reveal_and_execute()` and `rotate_anchor()` (`5,000/5,000` compromised-ECDSA fuzz attacks blocked).
-- **Independent Audit Roadmap:** This document reflects internal empirical verification and continuous CI testing. An independent third-party smart contract audit + public Bug Bounty is mandatory prior to **Arbitrum One** mainnet deployment.
+- **Independent Audit Roadmap:** This document reflects internal empirical verification and continuous CI testing. An independent third-party smart contract audit + public Bug Bounty (alongside active **OJK GIKD Regulatory Sandbox** consultation) is mandatory prior to full multi-chain escrow & vault deployment on **BNB Smart Chain (BSC)**.
 
 ---
 

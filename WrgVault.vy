@@ -2,7 +2,7 @@
 """
 @title WrgVault
 @license MIT
-@notice Multi-signature treasury & reserve vault for Warga Network and Arbitrum One deployment.
+@notice Multi-signature treasury & reserve vault for Warga Network and BNB Smart Chain (BSC) deployment.
 @dev Enforces unique signers, M-of-N quorum confirmations, @nonreentrant execution,
      and native ETH/gas-token deposits via payable __default__.
 """

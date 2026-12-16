@@ -4,7 +4,7 @@
 @license MIT
 @notice Single unified, non-custodial, zero-private-key Layer-1 Vault managing segregated reserves across
         all 13 Warga Network currencies (WRG, IDR, USDT, USDC, JPY, MYR, THB, SGD, AUD, VND, KHR, BND, PHP).
-@dev v2.3 Security Hardening (addressing external Arbitrum/YZi/OJK technical audit):
+@dev v2.3 Security Hardening (addressing external multi-chain & OJK technical audit):
      - Tolerance-bounded M-of-N Median Multi-Oracle Consensus (`submit_oracle_price`) — eliminates multi-oracle
        liveness deadlocks on minor feed rounding variance (<= 2.00% cluster spread) while rejecting rogue outliers.
      - Dynamic Utilization-Based Anti-Drain Swap Fee — base 0.30% fee scales up to +0.80% surcharge when a single

@@ -2,11 +2,19 @@
 
 [![Titanoboa & Vyper 0.4.3 Audit CI](https://github.com/Faang21/warga-contracts/actions/workflows/titanoboa-ci.yml/badge.svg)](https://github.com/Faang21/warga-contracts/actions/workflows/titanoboa-ci.yml)
 
-Official open-source smart contract suite for **Warga Network** ([warganetwork.org](https://warganetwork.org)) and **UMKM Rumahan Digital** ([umkmrumahan.com](https://umkmrumahan.com)) — a live Indonesian hyperlocal MSME super-app expanding its on-chain escrow, multi-currency settlement, and KYC reputation layer onto **Arbitrum One** and **Arbitrum Orbit**.
+Official open-source smart contract suite for **Warga Network** ([warganetwork.org](https://warganetwork.org)) and **UMKM Rumahan Digital** ([umkmrumahan.com](https://umkmrumahan.com)) — a live Indonesian hyperlocal MSME super-app bridging real-world on-chain escrow, multi-currency settlement, and ERC-5192 soulbound e-KYC badges with live BEP-20 `$WRG` liquidity on **BNB Smart Chain (BSC Mainnet, Chain ID `56`)** and **Warga Network L1 (Chain ID `882026`)**.
 
 All **14 contracts** are written in **Vyper `0.4.3`** (`# pragma version ^0.4.3`) with zero external dependencies and verified to compile cleanly with `vyper 0.4.3+commit.bff19ea2` (`0` warnings, `0` errors, `0 SELFDESTRUCT`, `0 DELEGATECALL`).
 
 ---
+
+## 🌐 BNB Smart Chain (BSC) Mainnet Deployment
+
+| Asset / Contract | Network | Contract Address | Explorer & Liquidity |
+| :--- | :--- | :--- | :--- |
+| **WargaCoin (`$WRG`)** | BNB Smart Chain (Chain ID `56`) | `0x2c5756e699C897a68A6390040c5FdD3Aa04bc76e` | [View on BscScan](https://bscscan.com/token/0x2c5756e699C897a68A6390040c5FdD3Aa04bc76e) |
+
+> **Dual-Chain Architecture:** Warga Network bridges real-world Indonesian MSME transactions on [umkmrumahan.com](https://umkmrumahan.com) with live BEP-20 `$WRG` liquidity on **BNB Smart Chain (Chain ID `56`)** and our 14-contract Vyper `0.4.3` settlement suite on **Warga Network L1 (Chain ID `882026`)**.
 
 ## Contract Inventory & Exact Audit Scope (`v2.3.0`)
 
@@ -20,10 +28,10 @@ All **14 contracts** are written in **Vyper `0.4.3`** (`# pragma version ^0.4.3`
 | `WargaCoin.vy` | Non-Custodial | Utility & governance ERC-20 (`WRG`) with **100% fixed `1,000,000,000` genesis supply**; **zero post-genesis `mint()` functions**, complete emergency pause (`transfer`/`approve`/`burn`), and 2-step governance handover | 129 |
 | `QuantumGuardVault.vy` | Non-Custodial | **Hash-Based Defense-in-Depth Commit-Reveal Vault** enforcing `>= 2`-block anti-front-running delay on **BOTH withdrawals AND `rotate_anchor()`**, atomic one-time SHA-256 anchor rotation, 2-step ownership handover, and full NatSpec *(complements NIST FIPS 204 `ML-DSA-65` off-chain attestations; requires secure offline preimage backup)* | 282 |
 | `WargaMultiCurrencyVault.vy` | Non-Custodial | **Unified Autonomous 13-Currency Swap Vault v2.3**: **tolerance-bounded M-of-N Median Multi-Oracle Consensus** (`<= 2%` tightest cluster spread, outlier rejection), **dynamic utilization anti-drain fee** (up to `+0.80%` surcharge on `>5%` reserve utilization), **proportional ERC-4626-style LP shares + ALWAYS-OPEN `withdraw_liquidity()`**, segregated reserves, `5%` deviation breaker, 2-phase `QuantumGuard`, and `renounce_governance()` | 466 |
-| `WargaBridgeVault.vy` | Non-Custodial | **Autonomous 1:1 Cross-Chain Bridge Vault v2.3** (Arbitrum / BSC / Polygon / Base / ETH / Warga L1): **true on-chain M-of-N Multi-Relayer Quorum** (`attest_release`), **1h small-release anti-smurfing velocity cap** (`configure_velocity_limit`), **Optimistic Challenge Window + Guardian Veto (`veto_release` / `finalize_release`)**, **2-step guardian rotation**, **48h governance timelocked unveto** (`queue_unveto` / `execute_unveto`), permanent replay immunity & PQC `ML-DSA-65` anchor | 476 |
+| `WargaBridgeVault.vy` | Non-Custodial | **Autonomous 1:1 Cross-Chain Bridge Vault v2.3** (BSC / Ethereum / Polygon / Base / Warga L1): **true on-chain M-of-N Multi-Relayer Quorum** (`attest_release`), **1h small-release anti-smurfing velocity cap** (`configure_velocity_limit`), **Optimistic Challenge Window + Guardian Veto (`veto_release` / `finalize_release`)**, **2-step guardian rotation**, **48h governance timelocked unveto** (`queue_unveto` / `execute_unveto`), permanent replay immunity & PQC `ML-DSA-65` anchor | 476 |
 | `WargaTokenRegistry.vy` | Registry | Official On-Chain Token & Logo/Flag Directory for Warga Network L1 (`882026`), mapping all 13 verified L1 tokens to addresses, ISO country codes, `logo_uri`, and `flag_uri` | 110 |
 | `IDRToken.vy` | **Custodial** | Regulated custodial IDR settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover | 150 |
-| `USDTToken.vy` | **Custodial** | Regulated custodial USD settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover *(native canonical USDC/USDT used on Arbitrum One)* | 150 |
+| `USDTToken.vy` | **Custodial** | Regulated custodial USD settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover *(native canonical USDT/USDC used on BNB Smart Chain)* | 150 |
 | `JPYToken.vy` | **Custodial** | Regulated custodial JPY settlement wrapper with **rolling 24h daily mint cap circuit breaker**, full pause, and 2-step custodian handover | 150 |
 | `WargaRegionalToken.vy` | **Custodial** | Parameterized custodial settlement ERC-20 for regional marketplace corridors (`USDC`, `MYR`, `THB`, `SGD`, `AUD`, `VND`, `KHR`, `BND`, `PHP`) with on-chain `logo_uri`, `flag_uri`, `country_code`, `token_uri()` (EIP-7572), supply cap & 2-step custodian | 189 |
 | **Total** | **14 Contracts** | **14 Vyper `0.4.3` Contracts (`v2.3.0` — `v2.2.0` baseline `0` Warnings, `0` Dangerous Opcodes, `17,500` Fuzz Iterations + `v2.3.0` Median Oracle & Bridge Anti-Smurfing Suites)** | **2,975+ SLOC** |
@@ -41,7 +49,7 @@ To ensure complete transparency for users, auditors, and regulators, we explicit
 | :--- | :--- | :---: | :--- |
 | **Core Protocol, Escrow & DEX** | `WargaCoin.vy`, `MerchantEscrow.vy`, `WargaSwapV3Pool.vy`, `WargaMultiCurrencyVault.vy`, `WargaBridgeVault.vy`, `WrgVault.vy`, `QuantumGuardVault.vy` | **Non-Custodial / Trust-Minimized** | No admin fund confiscation; zero `mint()` on `WRG`; buyer-only release + 14-day abandoned-dispute failsafe on Escrow; **ALWAYS-OPEN** LP withdrawals even when paused; M-of-N oracle/relayer quorums + optimistic challenge veto on Bridge |
 | **Identity & Directory** | `MerchantKYCBadgeNFT.vy`, `WargaTokenRegistry.vy`, `ValidatorRegistry.vy` | **Permissioned Attestation** | Zero PII on-chain (SHA-256 hash only); ERC-5192 permanent Soulbound non-transferability; 2-step governance handover |
-| **Fiat / Regional Settlement Wrappers** | `IDRToken.vy`, `USDTToken.vy`, `JPYToken.vy`, `WargaRegionalToken.vy` | **Custodial (1:1 Fiat-Backed)** | Explicitly custodial wrappers backed by PT UMKM Rumahan Digital's regulated accounts, guarded by rolling 24h `daily_mint_limit` circuit breakers & 2-step custodian handover. **On Arbitrum One mainnet, native canonical USDC/USDT replaces custodial USD wrappers.** |
+| **Fiat / Regional Settlement Wrappers** | `IDRToken.vy`, `USDTToken.vy`, `JPYToken.vy`, `WargaRegionalToken.vy` | **Custodial (1:1 Fiat-Backed)** | Explicitly custodial wrappers backed by PT UMKM Rumahan Digital's regulated accounts, guarded by rolling 24h `daily_mint_limit` circuit breakers & 2-step custodian handover. **On BNB Smart Chain (BSC) mainnet, native canonical USDT/USDC replaces custodial USD wrappers.** |
 
 ---
 
@@ -103,7 +111,7 @@ pytest -v -s tests/test_warga_boa_audit.py
 - **Formal Threat Model, OpSec Policy & Decentralization Roadmap:** **[`THREAT_MODEL.md`](THREAT_MODEL.md)** (complete 14-contract privilege matrix, Custodial vs Non-Custodial boundary, Oracle/Relayer/Safe 3-of-5 OpSec, and 3-phase decentralization milestones).
 - **Responsible Disclosure & Bug Bounty Policy:** **[`SECURITY.md`](SECURITY.md)**.
 
-> **Important Pre-Audit Disclosure:** These contracts **have not yet undergone an independent third-party audit**. Automated testing and internal verification do not replace external review. Codebase is frozen at `v2.3.0` (`14` contracts, `18/18` Titanoboa CI PASS) pending independent third-party audit (including our application to the **Arbitrum Security Program**) and a parallel public **Bug Bounty** prior to **Arbitrum One** mainnet deployment.
+> **Important Pre-Audit Disclosure:** These contracts **have not yet undergone an independent third-party audit**. Automated testing and internal verification do not replace external review. Codebase is frozen at `v2.3.0` (`14` contracts, `18/18` Titanoboa CI PASS) pending independent third-party audit (alongside our public **Bug Bounty** and active **OJK GIKD Regulatory Sandbox** consultation) prior to full multi-chain escrow expansion on **BNB Smart Chain (BSC)**.
 
 ---
 
